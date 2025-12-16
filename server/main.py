@@ -38,6 +38,12 @@ from .storage.local_persistence import (
     load_history as load_local_history,
     save_history as save_local_history,
 )
+from .storage.calendar_persistence import (
+    create_item as calendar_create_item,
+    update_item as calendar_update_item,
+    delete_item as calendar_delete_item,
+    list_items as calendar_list_items,
+)
 from .comfy_service import initialize_comfy_service, shutdown_comfy_service, get_comfy_service
 
 
@@ -623,6 +629,101 @@ async def get_models(
             logger.warning("Failed to list models (backend may be down, skipping)", backend=backend, error=str(e))
         # Otherwise, suppress the error entirely
         return {"models": [], "error": f"Backend unavailable: {backend}. {str(e)}"}
+
+
+# -------------------- Calendar (per-user) --------------------
+
+
+def _calendar_username_for_request(
+    request: Request,
+    authorization: Optional[str],
+    token: Optional[str],
+) -> str:
+    """Resolve which per-user bucket to use for calendar persistence.
+
+    When auth is disabled, we store everything under a shared "default" user.
+    When auth is enabled, we key by username (as requested).
+    """
+    if not settings.enable_auth:
+        return "default"
+
+    auth_token = _resolve_auth_token(request, authorization, token)
+    if not auth_token:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    username = get_auth_manager().validate_token(auth_token)
+    if not username:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    return username
+
+
+@app.get("/api/calendar")
+async def api_calendar_list(
+    request: Request,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    username = _calendar_username_for_request(request, authorization, token)
+    items = calendar_list_items(username, start=start, end=end)
+    return {"items": items, "username": username}
+
+
+@app.post("/api/calendar")
+async def api_calendar_create(
+    payload: dict,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    username = _calendar_username_for_request(request, authorization, token)
+    title = (payload.get("title") or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="title is required")
+
+    item = calendar_create_item(
+        username,
+        item_type=payload.get("type", "appointment"),
+        title=title,
+        description=payload.get("description", ""),
+        start_at=payload.get("start_at"),
+        end_at=payload.get("end_at"),
+        remind_at=payload.get("remind_at"),
+        created_by=payload.get("created_by", "user"),
+        tags=payload.get("tags") or [],
+    )
+    return {"item": item}
+
+
+@app.patch("/api/calendar/{item_id}")
+async def api_calendar_update(
+    item_id: str,
+    payload: dict,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    username = _calendar_username_for_request(request, authorization, token)
+    try:
+        item = calendar_update_item(username, item_id, payload)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"item": item}
+
+
+@app.delete("/api/calendar/{item_id}")
+async def api_calendar_delete(
+    item_id: str,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    username = _calendar_username_for_request(request, authorization, token)
+    ok = calendar_delete_item(username, item_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"success": True}
 
 
 class ConnectionManager:

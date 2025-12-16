@@ -43,6 +43,9 @@ class VoiceAgentApp {
         
         // Flyout state
         this.currentFlyout = null;
+
+    // Calendar cache
+    this.calendarItems = [];
         
         // Visualization
         this.visualizationFrame = null;
@@ -129,6 +132,16 @@ class VoiceAgentApp {
             flyoutContent: document.getElementById('flyoutContent'),
             flyoutUrl: document.getElementById('flyoutUrl'),
             flyoutUrlBar: document.getElementById('flyoutUrlBar'),
+
+            // Calendar flyout (created dynamically)
+            calendarList: document.getElementById('calendarList'),
+            calendarFilterStart: document.getElementById('calendarFilterStart'),
+            calendarFilterEnd: document.getElementById('calendarFilterEnd'),
+            calendarRefreshBtn: document.getElementById('calendarRefreshBtn'),
+            calendarNewType: document.getElementById('calendarNewType'),
+            calendarNewTitle: document.getElementById('calendarNewTitle'),
+            calendarNewWhen: document.getElementById('calendarNewWhen'),
+            calendarNewSaveBtn: document.getElementById('calendarNewSaveBtn'),
             
             // Audio flyout controls (created dynamically)
             flyoutVolumeSlider: document.getElementById('flyoutVolumeSlider'),
@@ -214,6 +227,13 @@ class VoiceAgentApp {
     setupEventListeners() {
         // Orb click
         this.elements.orb?.addEventListener('click', () => this.handleOrbClick());
+
+        // Calendar radial action (if present)
+        document.querySelectorAll('.radial-item[data-action="calendar"]').forEach(el => {
+            el.addEventListener('click', () => {
+                this.openFlyout('calendar');
+            });
+        });
         
         // Clear button
         this.elements.clearBtn?.addEventListener('click', () => this.clearConversation());
@@ -1701,6 +1721,7 @@ class VoiceAgentApp {
             preview: { title: 'Preview', icon: 'preview', showUrlBar: true },
             audio: { title: 'Audio', icon: 'audio', showUrlBar: false },
             history: { title: 'Conversation History', icon: 'history', showUrlBar: false },
+            calendar: { title: 'Calendar', icon: 'calendar', showUrlBar: false },
         };
         
         const config = configs[type];
@@ -1769,6 +1790,242 @@ class VoiceAgentApp {
             case 'audio':
                 this.renderAudioFlyout();
                 break;
+
+            case 'calendar':
+                this.renderCalendarFlyout();
+                break;
+        }
+    }
+
+    // ========================================
+    // Calendar Flyout
+    // ========================================
+
+    renderCalendarFlyout() {
+        const content = this.elements.flyoutContent;
+        if (!content) return;
+
+        content.innerHTML = `
+            <div class="flyout-calendar" id="flyoutCalendar">
+                <div class="flyout-calendar-toolbar">
+                    <div class="flyout-calendar-filters">
+                        <div class="setting inline">
+                            <label for="calendarFilterStart">From</label>
+                            <input type="datetime-local" id="calendarFilterStart">
+                        </div>
+                        <div class="setting inline">
+                            <label for="calendarFilterEnd">To</label>
+                            <input type="datetime-local" id="calendarFilterEnd">
+                        </div>
+                        <button class="btn btn-secondary" id="calendarRefreshBtn">Refresh</button>
+                    </div>
+                </div>
+
+                <div class="flyout-calendar-split">
+                    <div class="flyout-calendar-panel">
+                        <h3>Agenda</h3>
+                        <div class="calendar-list" id="calendarList"></div>
+                    </div>
+
+                    <div class="flyout-calendar-panel">
+                        <h3>Quick add</h3>
+                        <div class="setting">
+                            <label for="calendarNewType">Type</label>
+                            <select id="calendarNewType">
+                                <option value="appointment">Appointment</option>
+                                <option value="reminder">Reminder</option>
+                                <option value="note">Note</option>
+                            </select>
+                        </div>
+                        <div class="setting">
+                            <label for="calendarNewTitle">Title</label>
+                            <input type="text" id="calendarNewTitle" placeholder="e.g., Dentist appointment">
+                        </div>
+                        <div class="setting">
+                            <label for="calendarNewWhen">When (optional)</label>
+                            <input type="datetime-local" id="calendarNewWhen">
+                            <p class="setting-hint">Leave blank for notes. For reminders/appointments, pick a start time.</p>
+                        </div>
+                        <button class="btn btn-primary" id="calendarNewSaveBtn">Add</button>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        // Re-cache dynamic elements
+        this.elements.calendarList = document.getElementById('calendarList');
+        this.elements.calendarFilterStart = document.getElementById('calendarFilterStart');
+        this.elements.calendarFilterEnd = document.getElementById('calendarFilterEnd');
+        this.elements.calendarRefreshBtn = document.getElementById('calendarRefreshBtn');
+        this.elements.calendarNewType = document.getElementById('calendarNewType');
+        this.elements.calendarNewTitle = document.getElementById('calendarNewTitle');
+        this.elements.calendarNewWhen = document.getElementById('calendarNewWhen');
+        this.elements.calendarNewSaveBtn = document.getElementById('calendarNewSaveBtn');
+
+        this.elements.calendarRefreshBtn?.addEventListener('click', () => this.refreshCalendar());
+        this.elements.calendarNewSaveBtn?.addEventListener('click', () => this.createCalendarFromQuickAdd());
+
+        // Initial load
+        this.refreshCalendar();
+    }
+
+    _toIsoFromDatetimeLocal(value) {
+        if (!value) return null;
+        // datetime-local is local time; convert to ISO.
+        const d = new Date(value);
+        if (Number.isNaN(d.getTime())) return null;
+        return d.toISOString();
+    }
+
+    _formatCalendarTime(iso) {
+        if (!iso) return '';
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return iso;
+        return d.toLocaleString();
+    }
+
+    async refreshCalendar() {
+        try {
+            const startIso = this._toIsoFromDatetimeLocal(this.elements.calendarFilterStart?.value);
+            const endIso = this._toIsoFromDatetimeLocal(this.elements.calendarFilterEnd?.value);
+
+            const url = new URL('/api/calendar', window.location.origin);
+            if (startIso) url.searchParams.set('start', startIso);
+            if (endIso) url.searchParams.set('end', endIso);
+
+            const resp = await fetch(url.toString(), { credentials: 'include' });
+            if (!resp.ok) {
+                if (resp.status === 401) {
+                    showError('Calendar requires login');
+                    return;
+                }
+                throw new Error(`Calendar request failed: ${resp.status}`);
+            }
+            const body = await resp.json();
+            this.calendarItems = body.items || [];
+            this.renderCalendarList();
+        } catch (e) {
+            console.error('calendar_refresh_failed', e);
+            showError('Failed to load calendar');
+        }
+    }
+
+    renderCalendarList() {
+        const el = this.elements.calendarList;
+        if (!el) return;
+
+        const items = Array.isArray(this.calendarItems) ? this.calendarItems : [];
+        if (items.length === 0) {
+            el.innerHTML = `<div class="calendar-empty">No items yet.</div>`;
+            return;
+        }
+
+        // Sort by start_at if present, otherwise updated_at / created_at
+        const sorted = [...items].sort((a, b) => {
+            const ak = a.start_at || a.remind_at || a.updated_at || a.created_at || '';
+            const bk = b.start_at || b.remind_at || b.updated_at || b.created_at || '';
+            return String(ak).localeCompare(String(bk));
+        });
+
+        el.innerHTML = sorted.map(item => {
+            const when = item.start_at || item.remind_at || '';
+            const whenLabel = when ? this._formatCalendarTime(when) : '';
+            const type = escapeHtml(item.type || 'item');
+            const title = escapeHtml(item.title || '(untitled)');
+            const itemId = escapeHtml(item.id || '');
+
+            return `
+                <div class="calendar-item" data-id="${itemId}">
+                    <div class="calendar-item-main">
+                        <div class="calendar-item-title">
+                            <span class="calendar-pill">${type}</span>
+                            <span>${title}</span>
+                        </div>
+                        ${whenLabel ? `<div class="calendar-item-when">${escapeHtml(whenLabel)}</div>` : ''}
+                    </div>
+                    <div class="calendar-item-actions">
+                        <button class="btn btn-secondary btn-small" data-action="delete" data-id="${itemId}">Delete</button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        el.querySelectorAll('button[data-action="delete"]').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const id = btn.getAttribute('data-id');
+                if (!id) return;
+                await this.deleteCalendarItem(id);
+            });
+        });
+    }
+
+    async createCalendarFromQuickAdd() {
+        const type = this.elements.calendarNewType?.value || 'appointment';
+        const title = (this.elements.calendarNewTitle?.value || '').trim();
+        const whenIso = this._toIsoFromDatetimeLocal(this.elements.calendarNewWhen?.value);
+
+        if (!title) {
+            showError('Title is required');
+            return;
+        }
+
+        const payload = { type, title };
+        if (whenIso) {
+            payload.start_at = whenIso;
+            // default duration: 30 min for appointments, otherwise exact moment
+            if (type === 'appointment') {
+                payload.end_at = new Date(new Date(whenIso).getTime() + 30 * 60 * 1000).toISOString();
+            }
+            if (type === 'reminder') {
+                payload.remind_at = whenIso;
+            }
+        }
+
+        try {
+            const resp = await fetch('/api/calendar', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(payload),
+            });
+            if (!resp.ok) {
+                if (resp.status === 401) {
+                    showError('Calendar requires login');
+                    return;
+                }
+                throw new Error(`Create failed: ${resp.status}`);
+            }
+
+            // Reset inputs
+            if (this.elements.calendarNewTitle) this.elements.calendarNewTitle.value = '';
+            if (this.elements.calendarNewWhen) this.elements.calendarNewWhen.value = '';
+
+            showSuccess('Added to calendar');
+            await this.refreshCalendar();
+        } catch (e) {
+            console.error('calendar_create_failed', e);
+            showError('Failed to create calendar item');
+        }
+    }
+
+    async deleteCalendarItem(id) {
+        try {
+            const resp = await fetch(`/api/calendar/${encodeURIComponent(id)}`, {
+                method: 'DELETE',
+                credentials: 'include',
+            });
+            if (!resp.ok) {
+                if (resp.status === 401) {
+                    showError('Calendar requires login');
+                    return;
+                }
+                throw new Error(`Delete failed: ${resp.status}`);
+            }
+            showInfo('Deleted');
+            await this.refreshCalendar();
+        } catch (e) {
+            console.error('calendar_delete_failed', e);
+            showError('Failed to delete item');
         }
     }
 
