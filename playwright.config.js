@@ -4,6 +4,8 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   timeout: 30_000,
+  globalSetup: './tests/global-setup.js',
+  globalTeardown: './tests/global-teardown.js',
   expect: {
     timeout: 10_000,
   },

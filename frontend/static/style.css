@@ -37,8 +37,9 @@
     --blur-sm: blur(10px);
     --blur-md: blur(20px);
     --blur-lg: blur(40px);
-    --flyout-width: 70vw;
-    --chat-width-flyout-open: 30vw;
+    /* Desktop: right-side vertical flyout panel */
+    --flyout-width: 420px;
+    --chat-width-flyout-open: calc(100vw - var(--flyout-width));
     --transition-fast: 0.15s ease;
     --transition-normal: 0.3s ease;
     --transition-slow: 0.5s ease;
@@ -282,13 +283,12 @@ body::before {
 }
 
 .main-content.flyout-open {
-    position: fixed;
-    left: 0;
-    top: 0;
-    width: var(--chat-width-flyout-open);
-    height: 100vh;
-    margin-right: 0;
-    padding: 1rem;
+    /* Keep main UI in-flow; simply make room for the right-side flyout panel. */
+    position: relative;
+    width: 100%;
+    height: 100%;
+    padding: 2rem;
+    padding-right: calc(2rem + var(--flyout-width));
     overflow: hidden;
 }
 
@@ -1220,6 +1220,7 @@ header h1 {
 }
 
 .flyout-container.open ~ .flyout-tabs {
+    /* Tabs sit just to the left of the open panel. */
     right: var(--flyout-width);
 }
 
@@ -1812,14 +1813,13 @@ header h1 {
     }
     
     .main-content.flyout-open {
-        position: fixed;
-        left: 0;
-        top: 0;
+        position: relative;
         width: 100%;
         height: auto;
-        opacity: 0;
-        pointer-events: none;
-        transform: translateY(-100%);
+        opacity: 1;
+        pointer-events: auto;
+        transform: none;
+        padding-right: 1rem;
     }
     
     .orb-container {

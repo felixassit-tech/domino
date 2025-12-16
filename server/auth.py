@@ -178,6 +178,12 @@ class AuthManager:
                     data = json.load(f)
                     now = time.time()
                     for token, session_data in data.items():
+                        # Some older versions accidentally wrote chat session state into sessions.json.
+                        # If it doesn't look like an AuthSession payload, skip it.
+                        if not isinstance(session_data, dict):
+                            continue
+                        if not all(k in session_data for k in ("token", "username", "created_at", "expires_at")):
+                            continue
                         # Handle backwards compatibility - remove unknown fields
                         session_data.pop('state', None)
                         session_data.pop('last_activity', None)

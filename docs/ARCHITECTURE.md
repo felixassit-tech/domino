@@ -182,6 +182,12 @@ piper/piper/piper \
 
 ## Data Flow
 
+## Calendar flyout (right-side panel)
+
+For the current calendar flyout UX contract (vertical right-side panel), per-user persistence, and the default US holiday seeding behavior, see:
+
+- `docs/CALENDAR_FLYOUT.md`
+
 ### Conversation Flow
 
 ```

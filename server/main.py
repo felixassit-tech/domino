@@ -14,6 +14,7 @@ from typing import Optional
 from contextlib import asynccontextmanager
 import threading
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 import time
@@ -43,6 +44,8 @@ from .storage.calendar_persistence import (
     update_item as calendar_update_item,
     delete_item as calendar_delete_item,
     list_items as calendar_list_items,
+    load_calendar as calendar_load,
+    save_calendar as calendar_save,
 )
 from .comfy_service import initialize_comfy_service, shutdown_comfy_service, get_comfy_service
 
@@ -634,6 +637,60 @@ async def get_models(
 # -------------------- Calendar (per-user) --------------------
 
 
+def _seed_us_holidays_if_empty(username: str) -> None:
+    """Seed a small set of US holidays for a user if their calendar is empty.
+
+    Goal: give new users immediate value (Apple/Google style) without asking for
+    any personal data.
+
+    Notes:
+    - Idempotent: only runs when the persisted calendar is empty.
+    - Lightweight: uses a curated list (no external dependencies).
+    """
+
+    try:
+        existing = calendar_load(username)
+        if existing:
+            return
+
+        # Curated US holiday set for the near future.
+        # Times are at 00:00Z so they filter/sort predictably.
+        holidays = [
+            ("New Year's Day", "2026-01-01T00:00:00Z"),
+            ("Martin Luther King Jr. Day", "2026-01-19T00:00:00Z"),
+            ("Presidents' Day", "2026-02-16T00:00:00Z"),
+            ("Memorial Day", "2026-05-25T00:00:00Z"),
+            ("Independence Day", "2026-07-04T00:00:00Z"),
+            ("Labor Day", "2026-09-07T00:00:00Z"),
+            ("Veterans Day", "2026-11-11T00:00:00Z"),
+            ("Thanksgiving Day", "2026-11-26T00:00:00Z"),
+            ("Christmas Day", "2026-12-25T00:00:00Z"),
+        ]
+
+        seeded = []
+        for title, day_start in holidays:
+            seeded.append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "type": "appointment",
+                    "title": title,
+                    "description": "US holiday (seeded)",
+                    "start_at": day_start,
+                    "end_at": None,
+                    "remind_at": None,
+                    "created_by": "system",
+                    "tags": ["holiday", "us"],
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+
+        calendar_save(username, seeded)
+    except Exception:
+        # Seeding should never break the core calendar API.
+        logger.exception("calendar_holiday_seed_failed", username=username)
+
+
 def _calendar_username_for_request(
     request: Request,
     authorization: Optional[str],
@@ -666,6 +723,7 @@ async def api_calendar_list(
     token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
 ):
     username = _calendar_username_for_request(request, authorization, token)
+    _seed_us_holidays_if_empty(username)
     items = calendar_list_items(username, start=start, end=end)
     return {"items": items, "username": username}
 

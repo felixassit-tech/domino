@@ -7,6 +7,10 @@ This is historical documentation for the AMD server - not relevant for the merge
 
 This guide covers setting up and developing the Voice Agent project.
 
+## Feature notes
+
+- Calendar flyout (right-side panel), per-user persistence, and default US holiday seeding: see `docs/CALENDAR_FLYOUT.md`.
+
 ## Prerequisites
 
 - **Python 3.10+** - Core runtime
