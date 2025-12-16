@@ -924,6 +924,9 @@ class VoiceAgentApp {
         const delay = Math.min(this.reconnectDelay * Math.pow(1.5, this.reconnectAttempts - 1), 30000);
         
         this.updateStatus('disconnected', `Reconnecting in ${Math.round(delay / 1000)}s...`);
+
+        // Chat/LLM is in a transient reconnecting state
+        this.updateSubsystemDerivedStatus({ chat: 'warn' });
         
         setTimeout(() => this.connect(), delay);
     }

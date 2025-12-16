@@ -10,7 +10,6 @@ import logging
 import asyncio
 from pathlib import Path
 from typing import Optional
-from openmemory import OpenMemory
 from ..registry import tool_registry
 
 logger = logging.getLogger(__name__)
@@ -20,13 +19,21 @@ MEMORY_DB_PATH = Path(__file__).parent.parent.parent.parent / "data" / "memory.d
 MEMORY_DB_PATH.parent.mkdir(exist_ok=True)
 
 # Lazy-loaded singleton
-_memory: Optional[OpenMemory] = None
+_memory = None
 
 
-def _get_memory() -> OpenMemory:
+def _get_memory():
     """Get or create the OpenMemory instance."""
     global _memory
     if _memory is None:
+        try:
+            # Optional dependency: this repo can run without long-term memory.
+            from openmemory import OpenMemory  # type: ignore
+        except Exception as e:  # pragma: no cover
+            raise RuntimeError(
+                "OpenMemory is not installed. Install `openmemory` to enable long-term memory tools."
+            ) from e
+
         _memory = OpenMemory(
             mode="local",
             path=str(MEMORY_DB_PATH),

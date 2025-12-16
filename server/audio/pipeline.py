@@ -254,12 +254,20 @@ class AudioPipeline:
             self.session.add_assistant_turn(response_text, tool_calls)
             
             # TTS: Text → Audio
+            # Defensive filtering: some models include reasoning/thought blocks in their text.
+            # The UI may still show them, but TTS should never speak them.
+            try:
+                from server.llm.ollama import _clean_tool_artifacts  # strips <think> / reasoning tags too
+                tts_text = _clean_tool_artifacts(response_text)
+            except Exception:
+                tts_text = response_text
+
             await self.session.set_state(SessionState.SPEAKING)
             await self._send_message("status", {"state": "speaking"})
             self.session.reset_tts_cancel()
             
             async for audio_chunk in self.tts_handler(
-                response_text,
+                tts_text,
                 self.session.tts_cancel_event
             ):
                 # Check if interrupted

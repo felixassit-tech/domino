@@ -1,3 +1,4 @@
+.felix.pid
 # Python
 __pycache__/
 *.py[cod]

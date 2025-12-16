@@ -45,10 +45,10 @@
                     <span id="statusText">Connecting...</span>
                 </div>
 
-                <div class="status-item status-lights" id="statusLights" title="Subsystem status (click lights to override)">
-                    <button type="button" class="status-light" id="lightChat" data-subsystem="chat" aria-label="Chat/LLM status" title="Chat/LLM"></button>
-                    <button type="button" class="status-light" id="lightStt" data-subsystem="stt" aria-label="STT status" title="STT"></button>
-                    <button type="button" class="status-light" id="lightTts" data-subsystem="tts" aria-label="TTS status" title="TTS"></button>
+                <div class="status-item status-lights" id="statusLights" title="Subsystem status lights. Click a light to override; click through to return to Auto.">
+                    <button type="button" class="status-light" id="lightChat" data-subsystem="chat" aria-label="Chat/LLM status (click to override)" title="Chat/LLM: server connection + chat pipeline"></button>
+                    <button type="button" class="status-light" id="lightStt" data-subsystem="stt" aria-label="STT status (click to override)" title="STT: microphone + speech-to-text"></button>
+                    <button type="button" class="status-light" id="lightTts" data-subsystem="tts" aria-label="TTS status (click to override)" title="TTS: text-to-speech + audio output"></button>
                 </div>
                 <div class="status-item" id="modelInfo">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
