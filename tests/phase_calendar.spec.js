@@ -79,21 +79,11 @@ test('calendar flyout: add + delete item', async ({ page }) => {
     await page.waitForTimeout(250);
   }
 
-  // Open radial menu
-  // Open radial menu (force click helps with occasional overlay animations)
-  await page.locator('label[for="radialToggle"]').click({ force: true });
-  await page.waitForTimeout(250);
-
-  // Click calendar action
-  const calendarAction = page.locator('.radial-item[data-action="calendar"]');
-  // In some layouts the item is present but visually clipped; click anyway.
-  await expect(calendarAction).toHaveCount(1);
-  // The radial menu positions items with transforms, which can lead Playwright to think
-  // the element is out of viewport. Click via DOM to bypass hit-testing.
-  await page.evaluate(() => {
-    const el = document.querySelector('.radial-item[data-action="calendar"]');
-    if (el) el.click();
-  });
+  // Open Calendar flyout via flyout tabs
+  // Tabs are built from /api/ui/modules; calendar should be available as a built-in module.
+  const calendarTab = page.locator('.flyout-tab[data-flyout="calendar"]');
+  await expect(calendarTab).toHaveCount(1);
+  await calendarTab.click({ force: true });
 
   // Flyout opens, title becomes Calendar
   await expect(page.locator('#flyoutContainer')).toHaveClass(/open/);

@@ -47,6 +47,7 @@ from .storage.calendar_persistence import (
     load_calendar as calendar_load,
     save_calendar as calendar_save,
 )
+from .storage.ui_modules_persistence import load_ui_modules, set_module_enabled
 from .comfy_service import initialize_comfy_service, shutdown_comfy_service, get_comfy_service
 
 
@@ -271,6 +272,9 @@ app = FastAPI(
 # Mount static files
 frontend_path = Path(__file__).parent.parent / "frontend"
 app.mount("/static", StaticFiles(directory=frontend_path / "static"), name="static")
+
+# Frontend-only plugin modules (served as static files so the browser can import())
+app.mount("/modules", StaticFiles(directory=frontend_path / "modules"), name="modules")
 
 
 @app.get("/")
@@ -632,6 +636,169 @@ async def get_models(
             logger.warning("Failed to list models (backend may be down, skipping)", backend=backend, error=str(e))
         # Otherwise, suppress the error entirely
         return {"models": [], "error": f"Backend unavailable: {backend}. {str(e)}"}
+
+
+# -------------------- UI modules (per-user) --------------------
+
+
+def _ui_modules_catalog() -> list[dict]:
+    """Built-in UI modules surfaced as flyout tabs.
+
+    Permanent/built-in flyouts are always enabled and cannot be disabled.
+    """
+    modules: list[dict] = [
+        {
+            "id": "core.history",
+            "title": "History",
+            "builtin": True,
+            "permanent": True,
+            "defaultEnabled": True,
+        },
+        {
+            "id": "core.audio",
+            "title": "Audio",
+            "builtin": True,
+            "permanent": True,
+            "defaultEnabled": True,
+        },
+        {
+            "id": "core.calendar",
+            "title": "Calendar",
+            "builtin": True,
+            "permanent": True,
+            "defaultEnabled": True,
+        },
+        {
+            "id": "core.music",
+            "title": "Music",
+            "builtin": True,
+            "permanent": True,
+            "defaultEnabled": True,
+        },
+    ]
+
+    # Discover frontend-only plugins via frontend/modules/<name>/module.json.
+    # No signing yet; treat as local-trust only.
+    try:
+        modules_dir = frontend_path / "modules"
+        if modules_dir.exists():
+            for module_json in modules_dir.glob("*/module.json"):
+                try:
+                    raw = json.loads(module_json.read_text(encoding="utf-8"))
+                    if not isinstance(raw, dict):
+                        continue
+                    module_id = raw.get("id")
+                    title = raw.get("title")
+                    entry = raw.get("entry")
+                    version = raw.get("version")
+                    flyout = raw.get("flyout") if isinstance(raw.get("flyout"), dict) else {}
+
+                    if not isinstance(module_id, str) or not module_id:
+                        continue
+                    if not isinstance(title, str) or not title:
+                        continue
+                    if not isinstance(entry, str) or not entry:
+                        continue
+
+                    # Compute browser URL for entrypoint.
+                    entry_href = f"/modules/{module_json.parent.name}/{entry.lstrip('./')}"
+                    default_enabled = bool(flyout.get("defaultEnabled", True))
+
+                    modules.append(
+                        {
+                            "id": module_id,
+                            "title": title,
+                            "builtin": False,
+                            "permanent": False,
+                            "defaultEnabled": default_enabled,
+                            "version": version,
+                            "entry": entry_href,
+                            "flyout": flyout,
+                        }
+                    )
+                except Exception:
+                    logger.exception("ui_module_manifest_parse_failed", path=str(module_json))
+    except Exception:
+        logger.exception("ui_module_discovery_failed")
+
+    return modules
+
+
+def _ui_modules_username_for_request(
+    request: Request,
+    authorization: Optional[str],
+    token: Optional[str],
+) -> str:
+    """Resolve which per-user bucket to use for UI module persistence."""
+    if not settings.enable_auth:
+        return "default"
+
+    auth_token = _resolve_auth_token(request, authorization, token)
+    if not auth_token:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    username = get_auth_manager().validate_token(auth_token)
+    if not username:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    return username
+
+
+@app.get("/api/ui/modules")
+async def api_list_ui_modules(
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    catalog = _ui_modules_catalog()
+    username = _ui_modules_username_for_request(request, authorization, token)
+    persisted = load_ui_modules(username) if settings.enable_auth else {}
+    enabled_overrides = persisted.get("enabled") if isinstance(persisted.get("enabled"), dict) else {}
+
+    modules: list[dict] = []
+    for m in catalog:
+        module_id = m["id"]
+        default_enabled = bool(m.get("defaultEnabled", True))
+        enabled = bool(enabled_overrides.get(module_id, default_enabled))
+        modules.append(
+            {
+                **m,
+                "enabled": enabled,
+                "source": "override" if module_id in enabled_overrides else "default",
+            }
+        )
+
+    return {
+        "auth_enabled": bool(settings.enable_auth),
+        "user": None if not settings.enable_auth else username,
+        "modules": modules,
+    }
+
+
+@app.put("/api/ui/modules/{module_id}")
+async def api_set_ui_module_enabled(
+    module_id: str,
+    payload: dict,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    if not settings.enable_auth:
+        raise HTTPException(status_code=400, detail="Multi-user auth disabled")
+
+    enabled = payload.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(status_code=400, detail="Payload must include boolean 'enabled'")
+
+    catalog = _ui_modules_catalog()
+    module = next((m for m in catalog if m.get("id") == module_id), None)
+    if not module:
+        raise HTTPException(status_code=404, detail=f"Unknown module: {module_id}")
+    if module.get("permanent"):
+        raise HTTPException(status_code=400, detail="This module is permanent and cannot be disabled")
+
+    username = _ui_modules_username_for_request(request, authorization, token)
+    set_module_enabled(username, module_id, enabled)
+    return {"success": True, "module": {"id": module_id, "enabled": enabled}}
 
 
 # -------------------- Calendar (per-user) --------------------
@@ -1228,12 +1395,55 @@ async def process_audio_pipeline(
                                         # Structured result with potential flyout
                                         result_text = result.result.get("text", str(result.result))
                                         flyout_data = result.result.get("flyout")
-                                        if flyout_data:
-                                            await manager.send_json(client_id, {
-                                                "type": "flyout",
-                                                "flyout_type": flyout_data.get("type"),
-                                                "content": flyout_data.get("content")
-                                            })
+                                        if isinstance(flyout_data, dict):
+                                            # Canonical flyout envelope (preferred)
+                                            # Accept both the legacy shape: {type, content}
+                                            # and the canonical shape: {moduleId, payload, title, focus, replace, meta}
+                                            module_id = flyout_data.get("moduleId")
+                                            payload = flyout_data.get("payload")
+                                            title = flyout_data.get("title")
+                                            focus = flyout_data.get("focus", True)
+                                            replace = flyout_data.get("replace", True)
+
+                                            # Legacy compatibility: map flyout.type/content -> moduleId/payload
+                                            legacy_type = flyout_data.get("type")
+                                            legacy_content = flyout_data.get("content")
+                                            if not module_id and legacy_type:
+                                                module_id = f"core.{legacy_type}"
+                                                if legacy_type == "browser":
+                                                    payload = {"url": legacy_content}
+                                                    title = title or "Browser"
+                                                elif legacy_type == "code":
+                                                    payload = {"code": legacy_content}
+                                                    title = title or "Code"
+                                                elif legacy_type == "terminal":
+                                                    payload = {"text": legacy_content}
+                                                    title = title or "Terminal"
+                                                else:
+                                                    payload = {"content": legacy_content}
+                                                    title = title or legacy_type
+
+                                            # Send canonical message when we can
+                                            if module_id and payload is not None:
+                                                await manager.send_json(client_id, {
+                                                    "type": "flyout",
+                                                    "moduleId": module_id,
+                                                    "title": title,
+                                                    "payload": payload,
+                                                    "focus": focus,
+                                                    "replace": replace,
+                                                    "meta": {
+                                                        "tool": tool_name,
+                                                        "ts": time.time(),
+                                                    },
+                                                })
+                                            # Always send legacy message too for older clients (safe during migration)
+                                            if legacy_type and legacy_content is not None:
+                                                await manager.send_json(client_id, {
+                                                    "type": "flyout",
+                                                    "flyout_type": legacy_type,
+                                                    "content": legacy_content,
+                                                })
                                     else:
                                         result_text = str(result.result)
                                 else:
@@ -1474,12 +1684,49 @@ async def process_text_message(
                                     if isinstance(result.result, dict):
                                         result_text = result.result.get("text", str(result.result))
                                         flyout_data = result.result.get("flyout")
-                                        if flyout_data:
-                                            await manager.send_json(client_id, {
-                                                "type": "flyout",
-                                                "flyout_type": flyout_data.get("type"),
-                                                "content": flyout_data.get("content")
-                                            })
+                                        if isinstance(flyout_data, dict):
+                                            module_id = flyout_data.get("moduleId")
+                                            payload = flyout_data.get("payload")
+                                            title = flyout_data.get("title")
+                                            focus = flyout_data.get("focus", True)
+                                            replace = flyout_data.get("replace", True)
+
+                                            legacy_type = flyout_data.get("type")
+                                            legacy_content = flyout_data.get("content")
+                                            if not module_id and legacy_type:
+                                                module_id = f"core.{legacy_type}"
+                                                if legacy_type == "browser":
+                                                    payload = {"url": legacy_content}
+                                                    title = title or "Browser"
+                                                elif legacy_type == "code":
+                                                    payload = {"code": legacy_content}
+                                                    title = title or "Code"
+                                                elif legacy_type == "terminal":
+                                                    payload = {"text": legacy_content}
+                                                    title = title or "Terminal"
+                                                else:
+                                                    payload = {"content": legacy_content}
+                                                    title = title or legacy_type
+
+                                            if module_id and payload is not None:
+                                                await manager.send_json(client_id, {
+                                                    "type": "flyout",
+                                                    "moduleId": module_id,
+                                                    "title": title,
+                                                    "payload": payload,
+                                                    "focus": focus,
+                                                    "replace": replace,
+                                                    "meta": {
+                                                        "tool": tool_name,
+                                                        "ts": time.time(),
+                                                    },
+                                                })
+                                            if legacy_type and legacy_content is not None:
+                                                await manager.send_json(client_id, {
+                                                    "type": "flyout",
+                                                    "flyout_type": legacy_type,
+                                                    "content": legacy_content,
+                                                })
                                     else:
                                         result_text = str(result.result)
                                 else:

@@ -9,7 +9,6 @@ import { loadSettings, saveSettings, getSetting, getAllSettings } from './settin
 import { initTheme, applyTheme, nextTheme, prevTheme, updateThemeSwatches } from './theme.js';
 import { initAvatar, setAvatarState, setInterrupted, AVATAR_STATES } from './avatar.js';
 import { initNotifications, showError, showSuccess, showInfo } from './notifications.js';
-import { initRadialMenu } from './radial-menu.js';
 import { 
     initMusicPlayer, 
     updateMusicState, 
@@ -44,6 +43,12 @@ class VoiceAgentApp {
         // Flyout state
         this.currentFlyout = null;
 
+    // UI modules (flyout tabs)
+    this.uiModules = [];
+
+    // Plugin flyout renderers keyed by moduleId
+    this.flyoutRenderers = new Map();
+
     // Calendar cache
     this.calendarItems = [];
         
@@ -71,7 +76,7 @@ class VoiceAgentApp {
         initTheme();
         initAvatar(document.getElementById('avatar'));
         initMusicPlayer((data) => this.send(data));  // Pass WebSocket send function
-        initRadialMenu((data) => this.send(data));   // Pass WebSocket send function
+    // Radial menu removed: flyouts are the primary UI navigation.
         
         // Setup canvas
         if (this.elements.waveformCanvas) {
@@ -80,6 +85,9 @@ class VoiceAgentApp {
         
         // Setup event listeners
         this.setupEventListeners();
+
+    // Hydrate UI modules before connecting so tabs render immediately
+    await this.loadUiModules();
 
     // Subsystem status lights (Chat / STT / TTS)
     this.initSubsystemStatus();
@@ -92,6 +100,146 @@ class VoiceAgentApp {
         
         // Connect to server
         this.connect();
+    }
+
+    async loadUiModules() {
+        // If the endpoint isn't available yet (old server), fall back to static tabs.
+        try {
+            const res = await fetch('/api/ui/modules', { credentials: 'include' });
+            if (!res.ok) {
+                return;
+            }
+            const data = await res.json();
+            if (!data || !Array.isArray(data.modules)) {
+                return;
+            }
+            this.uiModules = data.modules;
+
+            // Load enabled plugin modules (frontend-only) before rendering tabs.
+            await this.loadPluginModules();
+            this.renderFlyoutTabsFromModules();
+        } catch (e) {
+            // Silent fallback.
+        }
+    }
+
+    async loadPluginModules() {
+        const plugins = (this.uiModules || []).filter(m => m && m.builtin === false && typeof m.entry === 'string');
+        if (plugins.length === 0) return;
+
+        const ctx = {
+            registerFlyoutRenderer: (moduleId, renderer) => {
+                if (typeof moduleId === 'string' && typeof renderer === 'function') {
+                    this.flyoutRenderers.set(moduleId, renderer);
+                }
+            },
+            showFlyout: (moduleId, payload, opts = {}) => {
+                this.showPluginFlyout(moduleId, payload, opts);
+            },
+            escapeHtml,
+        };
+
+        for (const m of plugins) {
+            try {
+                if (!m.enabled) continue;
+                const mod = await import(m.entry);
+                if (mod && typeof mod.register === 'function') {
+                    await mod.register(ctx);
+                }
+            } catch (err) {
+                console.warn('Plugin module failed to load', m?.id, err);
+            }
+        }
+    }
+
+    showPluginFlyout(moduleId, payload, opts = {}) {
+        const renderer = this.flyoutRenderers.get(moduleId);
+        if (!renderer) {
+            console.warn('No renderer registered for flyout module', moduleId);
+            return;
+        }
+
+        // Show flyout shell, but render custom content.
+        this.currentFlyout = moduleId;
+        this.elements.flyoutContainer?.classList.add('open');
+        this.elements.mainContent?.classList.add('flyout-open');
+
+        document.querySelectorAll('.flyout-tab').forEach(tab => {
+            tab.classList.toggle('active', tab.dataset.flyout === moduleId);
+        });
+
+        if (this.elements.flyoutTitle) this.elements.flyoutTitle.textContent = opts.title || moduleId;
+        if (this.elements.flyoutIcon) this.elements.flyoutIcon.className = 'flyout-title-icon';
+        if (this.elements.flyoutUrlBar) this.elements.flyoutUrlBar.style.display = 'none';
+
+        const content = this.elements.flyoutContent;
+        if (!content) return;
+        content.innerHTML = '';
+
+        renderer({ payload: payload || {}, container: content });
+    }
+
+    renderFlyoutTabsFromModules() {
+        const container = this.elements.flyoutTabs;
+        if (!container) return;
+
+        // Keep existing static tabs if we didn't load any modules.
+        if (!Array.isArray(this.uiModules) || this.uiModules.length === 0) {
+            return;
+        }
+
+        const enabled = this.uiModules.filter(m => m && m.enabled);
+        if (enabled.length === 0) {
+            return;
+        }
+
+        const iconSvgFor = (flyoutType) => {
+            // Minimal inline svg set; matches existing tabs.
+            switch (flyoutType) {
+                case 'history':
+                    return `<svg viewBox="0 0 24 24"><path d="M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"/></svg>`;
+                case 'audio':
+                    return `<svg viewBox="0 0 24 24"><path d="M3 10v4h2l3 3V7L5 10H3zm13.5 2c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>`;
+                case 'calendar':
+                    return `<svg viewBox="0 0 24 24"><path d="M19 4h-1V2h-2v2H8V2H6v2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zm0-12H5V6h14v2z"/></svg>`;
+                case 'music':
+                    return `<svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>`;
+                default:
+                    return `<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z"/></svg>`;
+            }
+        };
+
+        const toFlyoutType = (moduleId, moduleDef) => {
+            switch (moduleId) {
+                case 'core.history':
+                    return 'history';
+                case 'core.audio':
+                    return 'audio';
+                case 'core.calendar':
+                    return 'calendar';
+                case 'core.music':
+                    return 'music';
+                default:
+                    if (moduleDef && moduleDef.builtin === false) {
+                        // Plugins use their moduleId as the flyout identity.
+                        return moduleId;
+                    }
+                    return null;
+            }
+        };
+
+        const buttons = [];
+        for (const m of enabled) {
+            const flyoutType = toFlyoutType(m.id, m);
+            if (!flyoutType) continue;
+            buttons.push(
+                `<button class="flyout-tab" data-flyout="${flyoutType}" title="${escapeHtml(m.title || flyoutType)}">${iconSvgFor(flyoutType)}</button>`
+            );
+        }
+
+        if (buttons.length > 0) {
+            container.innerHTML = buttons.join('');
+        }
     }
     
     cacheElements() {
@@ -227,13 +375,6 @@ class VoiceAgentApp {
     setupEventListeners() {
         // Orb click
         this.elements.orb?.addEventListener('click', () => this.handleOrbClick());
-
-        // Calendar radial action (if present)
-        document.querySelectorAll('.radial-item[data-action="calendar"]').forEach(el => {
-            el.addEventListener('click', () => {
-                this.openFlyout('calendar');
-            });
-        });
         
         // Clear button
         this.elements.clearBtn?.addEventListener('click', () => this.clearConversation());
@@ -289,11 +430,13 @@ class VoiceAgentApp {
             });
         });
         
-        // Flyout tabs
-        document.querySelectorAll('.flyout-tab').forEach(tab => {
-            tab.addEventListener('click', () => {
-                this.toggleFlyout(tab.dataset.flyout);
-            });
+        // Flyout tabs (delegated so we can rebuild tabs dynamically)
+        this.elements.flyoutTabs?.addEventListener('click', (e) => {
+            const btn = e.target?.closest?.('.flyout-tab');
+            if (!btn) return;
+            const flyoutType = btn.dataset.flyout;
+            if (!flyoutType) return;
+            this.toggleFlyout(flyoutType);
         });
         
         // Flyout close
@@ -991,7 +1134,7 @@ class VoiceAgentApp {
                     updateMusicState(message);
                     break;
                 case 'flyout':
-                    this.showInFlyout(message.flyout_type, message.content);
+                    this.handleFlyoutMessage(message);
                     break;
                 case 'error':
                     this.handleError(message.message);
@@ -1016,6 +1159,61 @@ class VoiceAgentApp {
             }
         } catch (error) {
             console.error('Error handling message:', error);
+        }
+    }
+
+    // ========================================
+    // Flyout routing (legacy + canonical)
+    // ========================================
+
+    handleFlyoutMessage(message) {
+        // Canonical shape: { type:'flyout', moduleId, payload, ... }
+        if (message && typeof message.moduleId === 'string') {
+            // Plugin renderer path
+            if (this.flyoutRenderers && this.flyoutRenderers.has(message.moduleId)) {
+                this.showPluginFlyout(message.moduleId, message.payload || {}, { title: message.title || message.moduleId });
+                return;
+            }
+
+            const mapped = this.mapModuleIdToLegacyFlyout(message.moduleId, message.payload);
+            if (mapped) {
+                this.showInFlyout(mapped.type, mapped.content);
+                return;
+            }
+        }
+
+        // Legacy shape: { type:'flyout', flyout_type, content }
+        if (message && message.flyout_type) {
+            this.showInFlyout(message.flyout_type, message.content);
+            return;
+        }
+
+        console.warn('Unknown flyout message shape', message);
+    }
+
+    mapModuleIdToLegacyFlyout(moduleId, payload) {
+        // Temporary shim until UI modules have their own renderers.
+        // Expected payload shapes come from server/main.py legacy mapping.
+        const p = payload || {};
+        switch (moduleId) {
+            case 'core.browser':
+            case 'core.preview': {
+                const url = typeof p.url === 'string' ? p.url : (typeof p === 'string' ? p : null);
+                if (!url) return null;
+                return { type: moduleId === 'core.preview' ? 'preview' : 'browser', content: url };
+            }
+            case 'core.code': {
+                const code = typeof p.code === 'string' ? p.code : (typeof p === 'string' ? p : null);
+                if (code == null) return null;
+                return { type: 'code', content: code };
+            }
+            case 'core.terminal': {
+                const output = typeof p.output === 'string' ? p.output : (typeof p === 'string' ? p : null);
+                if (output == null) return null;
+                return { type: 'terminal', content: output };
+            }
+            default:
+                return null;
         }
     }
     
@@ -1079,7 +1277,7 @@ class VoiceAgentApp {
                 if (isMusicPlaying()) {
                     restoreVolume();
                 }
-                break;
+                                                                                                                                                                                                                                                                                                                                                     break;
         }
     }
     
@@ -2509,9 +2707,9 @@ class VoiceAgentApp {
     showLoginModal() {
         if (this.elements.loginModal) {
             this.elements.loginModal.classList.add('visible');
-            this.elements.loginError.textContent = '';
-            this.elements.loginUsername.value = '';
-            this.elements.loginPassword.value = '';
+            if (this.elements.loginError) this.elements.loginError.textContent = '';
+            if (this.elements.loginUsername) this.elements.loginUsername.value = '';
+            if (this.elements.loginPassword) this.elements.loginPassword.value = '';
         }
     }
     
@@ -2547,7 +2745,7 @@ class VoiceAgentApp {
             }
             
             // Store token
-            localStorage.setItem('felixAuthToken', data.access_token);
+            localStorage.setItem('felixAuthToken', data.access_token || data.token);
             
             // Close modal and connect
             this.closeLoginModal();
