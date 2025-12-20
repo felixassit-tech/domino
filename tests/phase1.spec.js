@@ -47,6 +47,29 @@ test.beforeEach(async ({ page, baseURL }) => {
   await ensureLoggedIn(page, baseURL);
 });
 
+test('Phase 6.4 - Music flyout demo mode plays (deterministic)', async ({ page }) => {
+  // Open Music flyout
+  await page.locator('.flyout-tab[data-flyout="music"]').click();
+  await expect(page.locator('#musicPanel')).toBeVisible();
+
+  // Wait for the flyout system to mount the static panel content.
+  await expect(page.locator('#flyoutContent #musicPanel')).toBeVisible();
+
+  // Enable demo mode (injects 2 tiny local WAV tones + queues them) and re-render.
+  await page.evaluate(async () => {
+    if (window.__felixMusicDemo) {
+      await window.__felixMusicDemo(true);
+    }
+  });
+
+  // Assert demo seeding via an in-page snapshot (works even if the flyout had
+  // to rebuild a minimal panel shell).
+  const snapshot = await page.evaluate(() => window.__felixMusicDebugSnapshot?.());
+  expect(snapshot?.demoModeEnabled).toBeTruthy();
+  expect(snapshot?.libraryCount).toBeGreaterThanOrEqual(2);
+  expect(String(snapshot?.firstLibraryName || '')).toContain('Demo Track');
+});
+
 test.describe('Phase 1: Visual & Layout Testing', () => {
   test('Phase 1.1 Initial Page Load', async ({ page, baseURL }, testInfo) => {
     const errors = new ErrorMonitor(page);
@@ -253,6 +276,40 @@ test.describe('Phase 2: Settings Panel Testing', () => {
     // Close by clicking backdrop (click modal container outside content)
     await page.locator('#settingsModal').click({ position: { x: 5, y: 5 } });
     await expect(page.locator('#settingsModal')).toBeHidden();
+
+    const consoleErrors = errors.getErrors();
+    expect(consoleErrors, `Console errors:\n${consoleErrors.join('\n')}`).toHaveLength(0);
+  });
+
+  test('Phase 2.1b Auth stays stable after hard reload', async ({ page, baseURL }, testInfo) => {
+    const errors = new ErrorMonitor(page);
+
+    await ensureLoggedIn(page, baseURL);
+
+    // Confirm we can see an authenticated user.
+    const pre = await page.request.get(`${baseURL}/api/auth/user`);
+    expect(pre.ok()).toBeTruthy();
+    const preData = await pre.json();
+    expect(preData.auth_enabled).toBeTruthy();
+    expect(preData.user?.username).toBeTruthy();
+
+    // Simulate a reload and wait for the app to settle.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForLoadState('networkidle');
+
+    // Login modal should not appear if cookies are present.
+    await expect(page.locator('#loginModal')).toBeHidden({ timeout: 5000 });
+
+    // Still authenticated after reload.
+    const post = await page.request.get(`${baseURL}/api/auth/user`);
+    expect(post.ok()).toBeTruthy();
+    const postData = await post.json();
+    expect(postData.auth_enabled).toBeTruthy();
+    expect(postData.user?.username).toBeTruthy();
+
+    // The main UI should be interactive.
+    await expect(page.locator('#orb')).toBeVisible();
+    await expect(page.locator('#settingsBtn')).toBeVisible();
 
     const consoleErrors = errors.getErrors();
     expect(consoleErrors, `Console errors:\n${consoleErrors.join('\n')}`).toHaveLength(0);
@@ -608,6 +665,27 @@ test.describe('Phase 4: Voice Interaction Testing (mocked / deterministic)', () 
     await expect(page.locator('#conversation')).toContainText('Hello Felix');
     await expect(page.locator('#conversation')).toContainText('Hi! How can I help?');
 
+  // Prompt feedback row should appear under the assistant message when enabled.
+  // (This is computed client-side from response_chunk/response timing.)
+  await expect(page.locator('#conversation .message.assistant .prompt-feedback')).toHaveCount(1);
+
+  // Now disable prompt feedback and ensure the row no longer renders for subsequent responses.
+  await page.locator('#settingsBtn').click();
+  await expect(page.locator('#settingsModal')).toHaveClass(/\bvisible\b/, { timeout: 5000 });
+  await page.locator('#showPromptFeedback').uncheck();
+  // In some viewport/layout combinations the modal footer can be off-screen.
+  // We only need persistence + the live setting update, so trigger the app's save handler directly.
+  await page.evaluate(() => window.app.handleSaveSettings());
+  // Close the modal in a non-brittle way; in some viewports modal footer buttons can be off-screen.
+  await page.evaluate(() => document.getElementById('settingsModal')?.classList.remove('visible'));
+  await expect(page.locator('#settingsModal')).not.toHaveClass(/\bvisible\b/, { timeout: 5000 });
+
+  await emitWsJson(page, { type: 'response_chunk', text: 'Second ' }, { globalName: '__FelixMockWebSocket' });
+  await emitWsJson(page, { type: 'response', text: 'Second response' }, { globalName: '__FelixMockWebSocket' });
+
+  // There should still be only the original feedback row; new assistant message should not get one.
+  await expect(page.locator('#conversation .message.assistant .prompt-feedback')).toHaveCount(1);
+
     await page.screenshot({ path: testInfo.outputPath('phase4.3-4.5-mocked-conversation.png'), fullPage: true });
 
     // We accept the known headless audio limitations (AudioContext decode / playback),
@@ -680,6 +758,14 @@ test.describe('Phase 6: UI Widget Testing', () => {
     await expect(page.locator('#conversation')).toContainText('First question');
     await expect(page.locator('#conversation')).toContainText('Third answer');
 
+  // History flyout should open and close reliably via the X button.
+  await page.locator('.flyout-tab[data-flyout="history"]').evaluate((el) => el.click());
+  await expect(page.locator('#flyoutContainer')).toHaveClass(/open/);
+  await expect(page.locator('#flyoutTitle')).toHaveText(/History/i);
+
+  await page.locator('#flyoutClose').evaluate((el) => el.click());
+  await expect(page.locator('#flyoutContainer')).not.toHaveClass(/open/);
+
     await page.screenshot({ path: testInfo.outputPath('phase6.1-conversation.png'), fullPage: true });
 
     // Clear conversation.
@@ -735,6 +821,82 @@ test.describe('Phase 6: UI Widget Testing', () => {
     await expect(page.locator('#flyoutTitle')).toHaveText(/Code Editor/i);
     await expect(page.locator('#flyoutContent')).toContainText('console.log');
 
+    // Canonical plugin flyout (moduleId/payload) should route to the plugin renderer when registered.
+    await emitWsJson(
+      page,
+      {
+        type: 'flyout',
+        moduleId: 'plugin.inspector',
+        title: 'Inspector',
+        payload: { title: 'Test payload', data: { ok: true } },
+      },
+      { globalName: '__FelixMockWebSocket' }
+    );
+    await expect(page.locator('#flyoutTitle')).toHaveText(/Inspector/i);
+    await expect(page.locator('#flyoutContent')).toContainText('Test payload');
+    await expect(page.locator('#flyoutContent')).toContainText('"ok": true');
+
+    // Skills flyout (plugin.skill_macros) should render without requiring its backend APIs.
+    // This locks in plugin renderer signature compatibility (object vs positional args).
+    await emitWsJson(
+      page,
+      {
+        type: 'flyout',
+        moduleId: 'plugin.skill_macros',
+        title: 'Skills',
+        payload: {},
+      },
+      { globalName: '__FelixMockWebSocket' }
+    );
+    await expect(page.locator('#flyoutTitle')).toHaveText(/Skills/i);
+    await expect(page.locator('#flyoutContent')).toContainText(/Skill Builder/i);
+
+    // The flyout tab strip must not contain duplicates for Skills.
+    // Dupes can cause two tabs to show as active at once.
+    await expect(page.locator('.flyout-tab[data-flyout="plugin.skill_macros"]')).toHaveCount(1);
+
+    // Skills should be adjacent to Knowledge (right after it), per our default ordering policy.
+    const flyoutOrder = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('#flyoutTabs .flyout-tab')).map((b) => b.getAttribute('data-flyout'))
+    );
+    const knowledgeIdx = flyoutOrder.indexOf('knowledge');
+    const skillsIdx = flyoutOrder.indexOf('plugin.skill_macros');
+    expect(knowledgeIdx, `Expected Knowledge tab in flyout tabs, got: ${JSON.stringify(flyoutOrder)}`).toBeGreaterThanOrEqual(0);
+    expect(skillsIdx, `Expected Skills tab in flyout tabs, got: ${JSON.stringify(flyoutOrder)}`).toBeGreaterThanOrEqual(0);
+    expect(skillsIdx).toBe(knowledgeIdx + 1);
+
+    // Selection should be single-select (no double highlight).
+    // Best-effort: if there are 2+ macros, clicking two different cards should leave only one selected.
+    const macroCards = page.locator('#flyoutContent .skill-macros-card');
+    const macroCount = await macroCards.count();
+    if (macroCount >= 2) {
+      await macroCards.nth(0).click({ force: true });
+      await expect(page.locator('#flyoutContent .skill-macros-card.is-selected')).toHaveCount(1);
+      await macroCards.nth(1).click({ force: true });
+      await expect(page.locator('#flyoutContent .skill-macros-card.is-selected')).toHaveCount(1);
+    }
+
+    // Music flyout should render a real panel (static UI) and be visible.
+    await page.locator('.flyout-tab[data-flyout="music"]').evaluate((el) => el.click());
+    await expect(page.locator('#flyoutTitle')).toHaveText(/Music/i);
+    await expect(page.locator('#musicPanel')).toBeVisible();
+
+    // Calendar flyout should render the traditional month view.
+    await page.locator('.flyout-tab[data-flyout="calendar"]').evaluate((el) => el.click());
+    await expect(page.locator('#flyoutTitle')).toHaveText(/Calendar/i);
+    await expect(page.locator('#calendarMonthGrid')).toBeVisible();
+
+    // Month grid should include day cells and allow selecting a day.
+    const dayCells = page.locator('#calendarMonthGrid .calendar-month-day');
+    await expect(dayCells.first()).toBeVisible();
+    // Click the first in-month day for determinism.
+    await page.locator('#calendarMonthGrid .calendar-month-day.in-month').first().evaluate((el) => el.click());
+    await expect(page.locator('#calendarMonthGrid .calendar-month-day.is-selected')).toBeVisible();
+
+    // Selection should exist after click.
+
+    // Note: Conversation History flyout behavior is covered in the dedicated Phase 6.1 test.
+
     await page.screenshot({ path: testInfo.outputPath('phase6.3-flyout.png'), fullPage: true });
 
     // Close flyout.
@@ -743,6 +905,30 @@ test.describe('Phase 6: UI Widget Testing', () => {
 
     const errors = errorMonitor.getErrors();
     expect(errors, `Console errors:\n${errors.join('\n')}`).toEqual([]);
+  });
+  
+  test('Phase 6.4 Closing Preview keeps flyout tabs', async ({ page, baseURL }) => {
+    test.setTimeout(45_000);
+    // Auth handled by test.beforeEach (ensureLoggedIn).
+    await page.goto(baseURL + '/', { waitUntil: 'networkidle' });
+  
+    const previewTab = page.locator('#flyoutTabs .flyout-tab[data-flyout="preview"]');
+    await expect(previewTab).toHaveCount(1);
+  
+    // Open Preview flyout.
+    await previewTab.click();
+    await expect(page.locator('#flyoutContainer')).toHaveClass(/open/);
+  
+    // Close Preview flyout.
+  // Use a DOM click to avoid transient overlay interception (notifications).
+  await page.locator('#flyoutClose').evaluate((el) => el.click());
+    await expect(page.locator('#flyoutContainer')).not.toHaveClass(/open/);
+  
+    // Tabs should still exist and still include Preview.
+    await expect(page.locator('#flyoutTabs')).toHaveCount(1);
+    await expect(page.locator('#flyoutTabs .flyout-tab[data-flyout="preview"]')).toHaveCount(1);
+    const tabCount = await page.locator('#flyoutTabs .flyout-tab').count();
+    expect(tabCount).toBeGreaterThan(3);
   });
 
   test('Phase 6.4 Notifications (stacking + dismiss)', async ({ page, baseURL }, testInfo) => {
@@ -784,19 +970,19 @@ test.describe('Phase 6: UI Widget Testing', () => {
     const errorMonitor = new ErrorMonitor(page);
 
     // Install MockWebSocket before app code runs.
-    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__MockWebSocket' }), {
-      globalName: '__MockWebSocket',
+    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__FelixMockWebSocket' }), {
+      globalName: '__FelixMockWebSocket',
     });
 
     await page.goto(baseURL + '/', { waitUntil: 'networkidle' });
     await page.waitForSelector('#conversation', { timeout: 15000 });
 
     await expect
-      .poll(() => page.evaluate(() => window.__MockWebSocket?.instances?.length || 0), { timeout: 10000 })
+      .poll(() => page.evaluate(() => window.__FelixMockWebSocket?.instances?.length || 0), { timeout: 10000 })
       .toBeGreaterThan(0);
 
     // Ensure idle so music module can set GROOVING.
-    await emitWsJson(page, { type: 'state', state: 'idle' }, { globalName: '__MockWebSocket' });
+  await emitWsJson(page, { type: 'state', state: 'idle' }, { globalName: '__FelixMockWebSocket' });
 
     // Music widget hidden at start.
     await expect(page.locator('#musicPlayer')).toHaveClass(/hidden/);
@@ -813,7 +999,7 @@ test.describe('Phase 6: UI Widget Testing', () => {
         duration: 120,
         volume: 50,
       },
-      { globalName: '__MockWebSocket' }
+      { globalName: '__FelixMockWebSocket' }
     );
 
     await expect(page.locator('#musicPlayer')).not.toHaveClass(/hidden/);
@@ -827,13 +1013,13 @@ test.describe('Phase 6: UI Widget Testing', () => {
     });
     expect(progressWidth).toMatch(/\d/);
 
-  // Avatar should enter grooving state when idle.
-  await expect(page.locator('#avatar')).toHaveClass(/\bgrooving\b/);
+    // Avatar should enter grooving state when idle.
+    await expect(page.locator('#avatar')).toHaveClass(/\bgrooving\b/);
 
     // Inject stop -> widget may remain (pause/stop logic), but avatar should return to idle.
-    await emitWsJson(page, { type: 'music_state', state: 'stop', elapsed: 0, duration: 0 }, { globalName: '__MockWebSocket' });
+    await emitWsJson(page, { type: 'music_state', state: 'stop', elapsed: 0, duration: 0 }, { globalName: '__FelixMockWebSocket' });
 
-  await expect(page.locator('#avatar')).not.toHaveClass(/\bgrooving\b/);
+    await expect(page.locator('#avatar')).not.toHaveClass(/\bgrooving\b/);
 
     await page.screenshot({ path: testInfo.outputPath('phase6.2-music-widget.png'), fullPage: true });
 
@@ -1090,6 +1276,9 @@ test.describe('Phase 8: Admin Dashboard Testing (deterministic)', () => {
 
   // Static UI scaffolding should render regardless of token.
   await expect(page.getByRole('heading', { name: /Felix Dashboard|Felix Admin Dashboard|Voice Agent Dashboard/i })).toBeVisible();
+  // Token UI is now behind the "Advanced" toggle.
+  await expect(page.locator('#toggleAdvancedAuth')).toBeVisible();
+  await page.locator('#toggleAdvancedAuth').click();
     await expect(page.locator('#tokenInput')).toBeVisible();
     await expect(page.locator('#saveToken')).toBeVisible();
     await expect(page.locator('#refresh')).toBeVisible();
@@ -1122,7 +1311,9 @@ test.describe('Phase 8: Admin Dashboard Testing (deterministic)', () => {
     });
 
     await page.goto(baseURL + '/admin.html', { waitUntil: 'networkidle' });
-    await page.waitForSelector('#tokenInput', { timeout: 15000 });
+  await page.waitForSelector('#toggleAdvancedAuth', { timeout: 15000 });
+  await page.locator('#toggleAdvancedAuth').click();
+  await page.waitForSelector('#tokenInput', { timeout: 15000 });
 
     // Use a dummy token; we expect a 401 unless the server is configured to accept it.
     await page.locator('#tokenInput').fill('dummy-token');
@@ -1162,7 +1353,111 @@ test.describe('Phase 8: Admin Dashboard Testing (deterministic)', () => {
   });
 });
 
+test.describe('Phase 8.2: Admin Features enable/disable (deterministic)', () => {
+  test('Phase 8.2 Enable an extension from Features and see it move to Enabled', async ({ page, baseURL }) => {
+    await ensureLoggedIn(page, baseURL);
+
+    // Open Admin dashboard.
+    await page.goto('/admin.html');
+
+    // Go to Features.
+    await page.getByRole('button', { name: 'features', exact: false }).click();
+
+    // Wait for the lists to render.
+    await expect(page.locator('#flyoutsList')).toBeVisible();
+    await expect(page.locator('#extensionsList')).toBeVisible();
+
+    // Find an enableable extension row.
+    const enableButtons = page.locator('#extensionsList button', { hasText: 'Enable' });
+    const enableCount = await enableButtons.count();
+    test.skip(enableCount === 0, 'No enableable extensions available for this build');
+
+    // Click the first Enable and assert the extension appears in Enabled list.
+    await enableButtons.first().click();
+
+    // The UI refreshes lists after the PUT completes.
+    await expect(page.locator('#flyoutsList button', { hasText: 'Disable' })).toBeVisible();
+
+    // Optional: verify the enabled list has at least one row.
+    const enabledRows = await page.locator('#flyoutsList .user-row').count();
+    expect(enabledRows).toBeGreaterThan(0);
+  });
+});
+
 test.describe('Phase 5: Tool Execution Testing (deterministic UI)', () => {
+  test('Phase 5.0 Inspector tool opens Inspector flyout (mock tool_call → tool_result → flyout)', async ({ page, baseURL }, testInfo) => {
+    const errorMonitor = new ErrorMonitor(page);
+
+    await page.goto(baseURL + '/', { waitUntil: 'networkidle' });
+    await page.waitForSelector('#conversation', { timeout: 15000 });
+
+    // Deterministic: directly inject the *same inbound messages* the server would send.
+    // We don't rely on a working LLM or tool execution.
+    const emitIncomingWsJson = async (msg) => {
+      await page.evaluate((msg) => {
+        const ws = window.app?.ws;
+        if (!ws) throw new Error('No WS instance found at window.app.ws');
+        const evt = { data: JSON.stringify(msg) };
+        ws.onmessage?.(evt);
+      }, msg);
+    };
+
+    // App starts in idle; we simulate a user typing a message.
+  await emitIncomingWsJson({ type: 'state', state: 'idle' });
+    await page.locator('#textInput').fill('inspect runtime');
+    await page.locator('#sendBtn').click();
+
+    // Server would emit tool_call.
+  await emitIncomingWsJson({ type: 'tool_call', tool: 'inspect_runtime', arguments: {} });
+    await expect(page.locator('#toolsIndicator')).not.toHaveClass(/hidden/);
+    await expect(page.locator('#toolName')).toContainText(/inspect_runtime/i);
+
+    // Server would emit tool_result with canonical flyout payload.
+    await emitIncomingWsJson({
+      type: 'tool_result',
+      tool: 'inspect_runtime',
+      result: {
+        text: 'Inspector ready',
+        flyout: {
+          moduleId: 'plugin.inspector',
+          payload: {
+            title: 'Runtime snapshot',
+            data: {
+              tool: 'inspect_runtime',
+            },
+          },
+          title: 'Inspector',
+          focus: true,
+        },
+      },
+    });
+
+    // Some server paths also emit a standalone flyout event. Emit it too.
+    await emitIncomingWsJson({
+      type: 'flyout',
+      moduleId: 'plugin.inspector',
+      title: 'Inspector',
+      payload: {
+        title: 'Runtime snapshot',
+        data: {
+          tool: 'inspect_runtime',
+        },
+      },
+      focus: true,
+    });
+
+    await expect(page.locator('#flyoutContainer')).toHaveClass(/open/, { timeout: 20000 });
+    await expect(page.locator('#flyoutTitle')).toHaveText(/Inspector/i, { timeout: 20000 });
+    await expect(page.locator('#flyoutContent')).toContainText(/Runtime snapshot/i, { timeout: 20000 });
+    await expect(page.locator('#flyoutContent')).toContainText(/inspect_runtime/i, { timeout: 20000 });
+
+    await page.screenshot({ path: testInfo.outputPath('phase5.0-inspector-tool-mocked.png'), fullPage: true });
+
+    const errors = errorMonitor.getErrors();
+    const nonFatal = errors.filter((e) => !/LLM error|ollama|11434|api\/chat/i.test(e));
+    expect(nonFatal, `Console errors:\n${errors.join('\n')}`).toEqual([]);
+  });
+
   test('Phase 5.1 Tool indicator shows on tool_call and hides on tool_result', async ({ page, baseURL }, testInfo) => {
     const errorMonitor = new ErrorMonitor(page);
 
@@ -1333,7 +1628,13 @@ test.describe('Phase 5: Tool Execution Testing (deterministic UI)', () => {
 
     const errors = errorMonitor.getErrors();
     // Expected noise: the flyout iframe is pointed at a mock URL which can 404 in test env.
-    const filtered = errors.filter((e) => !e.includes('Failed to load resource: the server responded with a status of 404'));
+    // Depending on Chromium + Playwright, this can surface as either a "Failed to load resource..." console error
+    // or a synthetic "request: GET ... :: 404" line.
+    const filtered = errors.filter(
+      (e) =>
+        !e.includes('Failed to load resource: the server responded with a status of 404') &&
+        !e.includes('request: GET https://example.com/mock-image.png :: 404')
+    );
     expect(filtered, `Console errors:\n${filtered.join('\n')}`).toEqual([]);
   });
 });

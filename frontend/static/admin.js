@@ -16,6 +16,14 @@ if (adminToken === 'admin: felix2024') {
 // DOM Elements
 const tokenInput = document.getElementById('tokenInput');
 const saveTokenBtn = document.getElementById('saveToken');
+const advancedAuth = document.getElementById('advancedAuth');
+const toggleAdvancedAuthBtn = document.getElementById('toggleAdvancedAuth');
+
+// Admin login form (cookie-based)
+const adminLoginForm = document.getElementById('adminLoginForm');
+const adminUsername = document.getElementById('adminUsername');
+const adminPassword = document.getElementById('adminPassword');
+const adminLoginBtn = document.getElementById('adminLoginBtn');
 const refreshBtn = document.getElementById('refresh');
 const messageArea = document.getElementById('messageArea');
 
@@ -41,6 +49,16 @@ const sessionCount = document.getElementById('sessionCount');
 const logsList = document.getElementById('logsList');
 const logCount = document.getElementById('logCount');
 
+// Features (UI modules)
+const flyoutsList = document.getElementById('flyoutsList');
+const extensionsList = document.getElementById('extensionsList');
+
+// Tools section
+const toolExecForm = document.getElementById('toolExecForm');
+const toolExecName = document.getElementById('toolExecName');
+const toolExecArgs = document.getElementById('toolExecArgs');
+const toolExecResult = document.getElementById('toolExecResult');
+
 // Create user form
 const createUserForm = document.getElementById('createUserForm');
 const newUsername = document.getElementById('newUsername');
@@ -50,10 +68,51 @@ const newIsAdmin = document.getElementById('newIsAdmin');
 const REFRESH_MS = 10000;
 let refreshTimer = null;
 
-// Initialize
+// Initialize (advanced token mode only)
 if (tokenInput && adminToken) {
     tokenInput.value = adminToken;
 }
+
+toggleAdvancedAuthBtn?.addEventListener('click', () => {
+    const expanded = toggleAdvancedAuthBtn.getAttribute('aria-expanded') === 'true';
+    const next = !expanded;
+    toggleAdvancedAuthBtn.setAttribute('aria-expanded', String(next));
+    if (advancedAuth) advancedAuth.classList.toggle('hidden', !next);
+});
+
+adminLoginForm?.addEventListener('submit', async (evt) => {
+    evt.preventDefault();
+    const username = (adminUsername?.value || '').trim();
+    const password = adminPassword?.value || '';
+    if (!username || !password) {
+        showMessage('Enter username and password', 'error');
+        return;
+    }
+
+    try {
+        if (adminLoginBtn) adminLoginBtn.disabled = true;
+        await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ username, password }),
+        });
+
+        // With cookie sessions, we don't need any token stored in localStorage.
+        adminToken = '';
+        localStorage.removeItem(tokenKey);
+        if (tokenInput) tokenInput.value = '';
+
+        showMessage('Logged in. Loading admin data…', 'success');
+        await refreshAll();
+        startPolling();
+    } catch (err) {
+        console.error('Admin login failed:', err);
+        showMessage(err.message || 'Login failed', 'error');
+    } finally {
+        if (adminLoginBtn) adminLoginBtn.disabled = false;
+    }
+});
 
 // Navigation
 document.querySelectorAll('.nav-tab').forEach(tab => {
@@ -72,8 +131,186 @@ document.querySelectorAll('.nav-tab').forEach(tab => {
         if (section === 'users') loadUsers();
         if (section === 'sessions') loadSessions();
         if (section === 'logs') loadLogs();
+        if (section === 'features') loadUiModules();
     });
 });
+
+// -------------------- Features: UI modules --------------------
+
+function escapeHtml(str) {
+    return String(str)
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#039;');
+}
+
+function moduleAvatarLetter(title, fallback = '?') {
+    const t = (title || '').trim();
+    return t ? t[0].toUpperCase() : fallback;
+}
+
+function moduleDescription(mod) {
+    const d = mod?.flyout?.description;
+    if (typeof d === 'string' && d.trim()) return d.trim();
+    if (mod?.builtin) return 'Built-in extension';
+    return 'Optional extension';
+}
+
+function renderModuleRow(mod, { actionButton, badgeText } = {}) {
+    const letter = moduleAvatarLetter(mod.title);
+    const desc = moduleDescription(mod);
+
+    const row = document.createElement('div');
+    row.className = 'user-row';
+    row.innerHTML = `
+        <div class="user-info">
+          <div class="user-avatar">${letter}</div>
+          <div class="user-details">
+            <h4>${escapeHtml(mod.title || mod.id)}</h4>
+            <p>${escapeHtml(desc)}</p>
+          </div>
+        </div>
+    `;
+
+    if (actionButton) {
+        row.appendChild(actionButton);
+    } else {
+        const badgeEl = document.createElement('span');
+        badgeEl.className = `user-badge ${mod.permanent ? 'admin' : 'user'}`;
+        badgeEl.textContent = badgeText || (mod.permanent ? 'Built-in' : (mod.enabled ? 'Enabled' : 'Disabled'));
+        row.appendChild(badgeEl);
+    }
+
+    return row;
+}
+
+async function loadUiModules() {
+    if (!flyoutsList || !extensionsList) return;
+    flyoutsList.innerHTML = '<div class="empty-state">Loading flyout extensions…</div>';
+    extensionsList.innerHTML = '<div class="empty-state">Loading available extensions…</div>';
+
+    try {
+        const res = await fetchAdmin('/api/ui/modules', { method: 'GET' });
+        const data = await res.json();
+        const modules = Array.isArray(data.modules) ? data.modules : [];
+
+        const enabled = modules.filter(m => !!m.enabled);
+        const disabled = modules.filter(m => !m.enabled);
+
+        // Flyout Extensions (enabled)
+        flyoutsList.innerHTML = '';
+        if (enabled.length === 0) {
+            flyoutsList.innerHTML = '<div class="empty-state">No flyout extensions enabled.</div>';
+        } else {
+            for (const mod of enabled) {
+                const canDisable = !mod.permanent;
+                let actionButton;
+                if (canDisable) {
+                    const btn = document.createElement('button');
+                    btn.className = 'btn btn-sm btn-secondary';
+                    btn.textContent = 'Disable';
+                    btn.addEventListener('click', async () => {
+                        await setUiModuleEnabled(mod.id, false);
+                    });
+                    actionButton = btn;
+                }
+                flyoutsList.appendChild(renderModuleRow(mod, { actionButton }));
+            }
+        }
+
+        // Available Extensions (disabled & enableable)
+        const enableable = disabled.filter(m => !m.permanent);
+        extensionsList.innerHTML = '';
+        if (enableable.length === 0) {
+            extensionsList.innerHTML = '<div class="empty-state">No additional extensions available.</div>';
+        } else {
+            for (const mod of enableable) {
+                const btn = document.createElement('button');
+                btn.className = 'btn btn-sm btn-secondary';
+                btn.textContent = 'Enable';
+                btn.addEventListener('click', async () => {
+                    await setUiModuleEnabled(mod.id, true);
+                });
+                extensionsList.appendChild(renderModuleRow(mod, { actionButton: btn }));
+            }
+        }
+    } catch (err) {
+        console.error('Failed to load UI modules:', err);
+        flyoutsList.innerHTML = '<div class="empty-state">Failed to load extensions.</div>';
+        extensionsList.innerHTML = '<div class="empty-state">Failed to load extensions.</div>';
+        showMessage(err.message || 'Failed to load extensions', 'error');
+    }
+}
+
+async function setUiModuleEnabled(moduleId, enabled) {
+    try {
+        const res = await fetchAdmin(`/api/ui/modules/${encodeURIComponent(moduleId)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled }),
+        });
+        const data = await res.json();
+        if (!data?.success) {
+            throw new Error(data?.detail || 'Update failed');
+        }
+        await loadUiModules();
+        showMessage('Updated extensions', 'success');
+    } catch (err) {
+        console.error('Failed to update UI module:', err);
+        showMessage(err.message || 'Failed to update extension', 'error');
+    }
+}
+
+// Tool exec form
+if (toolExecForm) {
+    toolExecForm.addEventListener('submit', async (evt) => {
+        evt.preventDefault();
+
+        const name = (toolExecName?.value || '').trim();
+        if (!name) {
+            showMessage('Tool name is required', 'error');
+            return;
+        }
+
+        let args = {};
+        const rawArgs = (toolExecArgs?.value || '').trim();
+        if (rawArgs) {
+            try {
+                args = JSON.parse(rawArgs);
+            } catch (e) {
+                showMessage(`Invalid JSON args: ${e.message}`, 'error');
+                return;
+            }
+        }
+
+        try {
+            const res = await fetchAdmin('/api/admin/tools/execute', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, arguments: args }),
+            });
+
+            const contentType = (res.headers.get('content-type') || '').toLowerCase();
+            let body;
+            if (contentType.includes('application/json')) {
+                body = await res.json();
+            } else {
+                // Sometimes auth middleware returns HTML (login page) or plain text.
+                const text = await res.text();
+                body = { success: false, error: text || 'Non-JSON response from server' };
+            }
+
+            if (toolExecResult) toolExecResult.textContent = JSON.stringify(body, null, 2);
+            showMessage('Tool executed', 'success');
+        } catch (err) {
+            console.error('Tool execution failed:', err);
+            if (toolExecResult) toolExecResult.textContent = '';
+            showMessage(err.message || 'Tool execution failed', 'error');
+        }
+    });
+}
 
 function capitalize(str) {
     return str.charAt(0).toUpperCase() + str.slice(1);
@@ -140,12 +377,19 @@ async function fetchAdmin(path, options = {}) {
 
     if (!res.ok) {
         if (res.status === 401) {
-            throw new Error('Unauthorized: Login on the main app first (admin/felix2024). If you pasted a token, make sure it is a real session token (not "admin: felix2024").');
+            throw new Error('Unauthorized: Please log in (username/password) to view the admin dashboard.');
         }
         if (res.status === 403) {
             throw new Error('Forbidden: Admin privileges required. Make sure your account has admin rights.');
         }
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
         const text = await res.text();
+
+        // If we got HTML back, it's almost always a login page / reverse-proxy auth.
+        if (contentType.includes('text/html') || text.trim().startsWith('<!DOCTYPE')) {
+            throw new Error('Unauthorized: Please log in (username/password) and reload this page.');
+        }
+
         throw new Error(text || `Request failed (${res.status})`);
     }
 
@@ -368,6 +612,7 @@ async function refreshAll() {
             const section = activeTab.dataset.section;
             if (section === 'sessions') await loadSessions();
             if (section === 'logs') await loadLogs();
+            if (section === 'features') await loadUiModules();
         }
         
     } catch (err) {
@@ -411,7 +656,5 @@ createUserForm?.addEventListener('submit', (e) => {
 });
 
 // Initial load
-if (adminToken) {
-    refreshAll();
-    startPolling();
-}
+refreshAll();
+startPolling();

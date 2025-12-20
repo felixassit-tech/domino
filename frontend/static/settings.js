@@ -28,6 +28,7 @@ const DEFAULT_SETTINGS = {
     // Behavior
     autoListen: true,
     showTimestamps: false,
+    showPromptFeedback: true,
     pushToTalkKey: 'Space',
 
     // Status light overrides (null = auto/derived)
@@ -172,6 +173,7 @@ function validateSettings(settings) {
     // Ensure booleans
     validated.autoListen = Boolean(validated.autoListen);
     validated.showTimestamps = Boolean(validated.showTimestamps);
+    validated.showPromptFeedback = Boolean(validated.showPromptFeedback);
     validated.reducedMotion = Boolean(validated.reducedMotion);
     
     return validated;

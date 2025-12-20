@@ -38,6 +38,10 @@ export function startFelixServer({ host = '127.0.0.1', port = 8000 } = {}) {
         ...process.env,
         // Ensure Python finds the local package when launched from repo root
         PYTHONUNBUFFERED: '1',
+        // Let the server know it's running under Playwright so it can reduce noisy logs
+        // from optional integrations (LLM backends, embeddings, etc.).
+        PLAYWRIGHT: '1',
+        FELIX_TEST_MODE: '1',
       },
     },
   );

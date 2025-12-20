@@ -83,6 +83,7 @@
       display: flex;
       gap: 12px;
       align-items: center;
+      flex-wrap: wrap;
     }
     
     .header-actions input {
@@ -141,6 +142,24 @@
     
     .btn-danger:hover {
       background: #dc2626;
+    }
+
+    /* Tools section helpers */
+    .tools-help {
+      color: var(--admin-text-muted);
+      margin-top: 0;
+      margin-bottom: 16px;
+    }
+    .tools-form-name { min-width: 240px; }
+    .tools-form-args { min-width: 380px; }
+    .tools-result-card { margin-top: 16px; }
+    .tools-result-header { margin-bottom: 10px; }
+    .tools-result-title { font-size: 1rem; }
+    .tools-result-pre {
+      margin: 0;
+      white-space: pre-wrap;
+      overflow: auto;
+      max-height: 45vh;
     }
     
     .btn-sm {
@@ -504,6 +523,42 @@
     .back-link:hover {
       color: var(--admin-text);
     }
+
+    /* Auth controls */
+    .auth-row {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+    .auth-advanced {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      width: 100%;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--admin-border);
+    }
+
+    .auth-help {
+      color: var(--admin-text-muted);
+      font-size: 13px;
+      margin: 0;
+      flex-basis: 100%;
+    }
+    .btn-link {
+      background: transparent;
+      color: var(--admin-text-muted);
+      border: 1px solid transparent;
+      padding: 8px 10px;
+    }
+    .btn-link:hover {
+      color: var(--admin-text);
+      background: rgba(255,255,255,0.04);
+      border-color: var(--admin-border);
+    }
+    .auth-input-sm { width: 180px; }
+    .auth-input-md { width: 220px; }
   </style>
 </head>
 <body>
@@ -521,22 +576,38 @@
         <h1>Felix Dashboard</h1>
       </div>
       <div class="header-actions">
-        <input id="tokenInput" type="password" placeholder="Enter your login token or admin: felix2024">
-        <button id="saveToken" class="btn btn-primary">Connect</button>
-        <a href="/" class="btn btn-secondary" title="Login on main app to get token">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/>
-          </svg>
-          Login
-        </a>
+        <form id="adminLoginForm" class="auth-row">
+          <input id="adminUsername" class="auth-input-sm" type="text" autocomplete="username" placeholder="Username" required>
+          <input id="adminPassword" class="auth-input-sm" type="password" autocomplete="current-password" placeholder="Password" required>
+          <button id="adminLoginBtn" type="submit" class="btn btn-primary">Login</button>
+        </form>
+        <button id="toggleAdvancedAuth" class="btn btn-link" type="button" aria-expanded="false">Advanced</button>
         <button id="refresh" class="btn btn-secondary">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
             <path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
           </svg>
           Refresh
         </button>
+        <a href="/?debug=1" class="btn btn-secondary" title="Open Felix UI with debug overlay enabled">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-8 14H7v-2h4v2zm6-4H7v-2h10v2zm0-4H7V7h10v2z"/>
+          </svg>
+          Open Felix (Debug)
+        </a>
       </div>
     </header>
+
+    <div id="advancedAuth" class="auth-advanced hidden" role="region" aria-label="Advanced authentication">
+      <p class="auth-help">Advanced: only use a token if you can’t use username/password (for example, API-only access).</p>
+      <input id="tokenInput" class="auth-input-md" type="password" placeholder="Paste a session token (optional)">
+      <button id="saveToken" class="btn btn-secondary" type="button">Use token</button>
+      <a href="/" class="btn btn-secondary" title="Open Felix to sign in">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/>
+        </svg>
+        Open Felix
+      </a>
+    </div>
     
     <div id="messageArea"></div>
     
@@ -545,6 +616,7 @@
       <button class="nav-tab" data-section="users">Users</button>
       <button class="nav-tab" data-section="sessions">Sessions</button>
       <button class="nav-tab" data-section="features">Features</button>
+      <button class="nav-tab" data-section="tools">Tools</button>
       <button class="nav-tab" data-section="logs">Logs</button>
     </nav>
     
@@ -669,40 +741,11 @@
         <div class="card-header">
           <h2>Flyout Extensions</h2>
         </div>
-        <p style="color: var(--admin-text-muted); margin-bottom: 16px;">
+        <p class="tools-help">
           Manage which flyout panels are available to users. Built-in flyouts cannot be disabled.
         </p>
         <div id="flyoutsList">
-          <div class="user-row">
-            <div class="user-info">
-              <div class="user-avatar">H</div>
-              <div class="user-details">
-                <h4>History</h4>
-                <p>Chat history browser</p>
-              </div>
-            </div>
-            <span class="user-badge admin">Built-in</span>
-          </div>
-          <div class="user-row">
-            <div class="user-info">
-              <div class="user-avatar">M</div>
-              <div class="user-details">
-                <h4>Memory</h4>
-                <p>View and manage AI memories</p>
-              </div>
-            </div>
-            <span class="user-badge admin">Built-in</span>
-          </div>
-          <div class="user-row">
-            <div class="user-info">
-              <div class="user-avatar">C</div>
-              <div class="user-details">
-                <h4>Calendar</h4>
-                <p>Schedule and reminders</p>
-              </div>
-            </div>
-            <span class="user-badge admin">Built-in</span>
-          </div>
+          <div class="empty-state">Loading flyout extensions…</div>
         </div>
       </div>
       
@@ -710,37 +753,43 @@
         <div class="card-header">
           <h2>Available Extensions</h2>
         </div>
+        <p class="tools-help">
+          Enable optional flyout tabs for your account.
+        </p>
         <div id="extensionsList">
-          <div class="user-row">
-            <div class="user-info">
-              <div class="user-avatar" style="background: linear-gradient(135deg, #10b981, #059669);">G</div>
-              <div class="user-details">
-                <h4>Media Gallery</h4>
-                <p>View generated images from ComfyUI</p>
-              </div>
-            </div>
-            <button class="btn btn-sm btn-secondary">Install</button>
+          <div class="empty-state">Loading available extensions…</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tools Section -->
+    <section class="admin-section" id="sectionTools">
+      <div class="card">
+        <div class="card-header">
+          <h2>Execute Tool (Demo)</h2>
+          <span class="badge">Admin-only</span>
+        </div>
+        <p class="tools-help">
+          Run a tool directly on the server (no LLM required). Use this to demo flyouts.
+        </p>
+
+        <form id="toolExecForm" class="form-row">
+          <div class="form-group tools-form-name">
+            <label for="toolExecName">Tool name</label>
+            <input type="text" id="toolExecName" value="demo_flyout" required>
           </div>
-          <div class="user-row">
-            <div class="user-info">
-              <div class="user-avatar" style="background: linear-gradient(135deg, #f59e0b, #d97706);">B</div>
-              <div class="user-details">
-                <h4>Browser</h4>
-                <p>Embedded web browser</p>
-              </div>
-            </div>
-            <button class="btn btn-sm btn-secondary">Install</button>
+          <div class="form-group tools-form-args">
+            <label for="toolExecArgs">Arguments (JSON)</label>
+            <input type="text" id="toolExecArgs" value='{"variant":"basic"}'>
           </div>
-          <div class="user-row">
-            <div class="user-info">
-              <div class="user-avatar" style="background: linear-gradient(135deg, #ec4899, #db2777);">V</div>
-              <div class="user-details">
-                <h4>Music Visualizer</h4>
-                <p>MPD music player controls</p>
-              </div>
-            </div>
-            <button class="btn btn-sm btn-secondary">Install</button>
+          <button type="submit" class="btn btn-primary">Run tool</button>
+        </form>
+
+        <div class="card tools-result-card">
+          <div class="card-header tools-result-header">
+            <h2 class="tools-result-title">Last result</h2>
           </div>
+          <pre id="toolExecResult" class="tools-result-pre"></pre>
         </div>
       </div>
     </section>

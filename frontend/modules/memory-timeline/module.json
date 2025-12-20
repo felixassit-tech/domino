@@ -1,0 +1,10 @@
+{
+  "id": "plugin.memory_timeline",
+  "title": "Memory",
+  "version": "0.1.0",
+  "entry": "./index.js",
+  "flyout": {
+    "icon": "spark",
+    "defaultEnabled": true
+  }
+}

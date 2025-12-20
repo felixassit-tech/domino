@@ -6,10 +6,8 @@ Uses JSON file storage with pre-computed embeddings for fast similarity search.
 """
 
 import json
-import os
 from pathlib import Path
 from typing import List, Optional, Dict, Any
-from datetime import datetime
 import numpy as np
 
 from .interfaces import Example
@@ -173,7 +171,7 @@ class ExampleStore:
             List of (Example, similarity_score) tuples, sorted by similarity
         """
         if not self.embedding_model:
-            logger.warning("no_embedding_model")
+            logger.debug("no_embedding_model")
             return []
         
         # Filter examples

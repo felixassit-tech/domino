@@ -10,7 +10,6 @@ from typing import Optional, List, Dict, Any
 
 from .interfaces import ToolTutorInterface, ToolCall, NoOpToolTutor
 from .examples import ExampleStore
-from .voters import KeywordVoter, EmbeddingVoter, HistoryVoter, ContextVoter
 from .voting import VotingSystem
 from .confidence import ConfidenceParser
 from .injector import ExampleInjector
@@ -18,6 +17,12 @@ from .learning import LearningModule
 
 import structlog
 logger = structlog.get_logger(__name__)
+
+
+def _env_truthy(value: str | None) -> bool:
+    if value is None:
+        return False
+    return value.strip().lower() in ("1", "true", "yes", "on")
 
 
 class ToolTutor(ToolTutorInterface):
@@ -95,6 +100,15 @@ class ToolTutor(ToolTutorInterface):
     
     def _load_embedding_model(self):
         """Load sentence transformer model for embeddings."""
+        # Embeddings are a nice-to-have feature for tool tutoring, but they can drag in
+        # heavy ML stacks and generate noisy startup errors in minimal/test setups.
+        # Default: disabled unless explicitly enabled.
+        import os
+        if not _env_truthy(os.getenv("FELIX_ENABLE_TUTOR_EMBEDDINGS")):
+            logger.debug("embedding_model_disabled")
+            self.embedding_model = None
+            return
+
         try:
             from sentence_transformers import SentenceTransformer
             self.embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
@@ -103,7 +117,8 @@ class ToolTutor(ToolTutorInterface):
             logger.warning("sentence_transformers_not_installed")
             self.embedding_model = None
         except Exception as e:
-            logger.error("embedding_model_failed", error=str(e))
+            # Keep this non-fatal and low-noise by default.
+            logger.warning("embedding_model_failed", error=str(e))
             self.embedding_model = None
     
     def prepare_prompt(

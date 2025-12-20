@@ -705,29 +705,40 @@ header h1 {
 
 .conversation-wrapper {
     width: 100%;
-    max-width: 700px;
-    margin: 1.5rem auto 1rem;
+    /* Chat-as-primary: let the thread breathe.
+       We still respect flyout-open width constraints via the existing layout rules. */
+    max-width: min(980px, calc(100vw - 2rem));
+    margin: 1.25rem auto 0.75rem;
     flex-shrink: 0;
-    max-height: 50vh;
+    max-height: min(56vh, 620px);
+    position: relative;
+}
+
+/* Ensure the thread never hides behind the input area on small screens.
+   (The input area is part of the wrapper, so this is mainly for comfortable spacing.) */
+.conversation-wrapper .conversation {
+    scroll-padding-bottom: 140px;
 }
 
 .conversation {
-    background: var(--bg-glass);
-    backdrop-filter: var(--blur-md);
-    border-radius: 16px;
-    border: 1px solid var(--border-color);
-    padding: 1rem;
+    /* Modern thread: slimmer chrome, more content. */
+    background: rgba(0, 0, 0, 0.12);
+    backdrop-filter: var(--blur-sm);
+    border-radius: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 0.85rem;
     max-height: 100%;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    gap: 0.65rem;
 }
 
 .message {
-    padding: 0.875rem 1rem;
-    border-radius: 16px;
-    max-width: 85%;
+    padding: 0.8rem 0.95rem;
+    border-radius: 18px;
+    /* ChatGPT-ish readable line length */
+    max-width: min(78ch, 92%);
     animation: message-in 0.3s ease;
 }
 
@@ -737,17 +748,18 @@ header h1 {
 }
 
 .message.user {
-    background: var(--gradient-primary);
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.92), rgba(168, 85, 247, 0.88));
     color: white;
     align-self: flex-end;
-    border-bottom-right-radius: 4px;
+    border-bottom-right-radius: 6px;
+    box-shadow: 0 8px 30px rgba(99, 102, 241, 0.18);
 }
 
 .message.assistant {
-    background: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     align-self: flex-start;
-    border-bottom-left-radius: 4px;
+    border-bottom-left-radius: 6px;
     position: relative;
 }
 
@@ -775,9 +787,9 @@ header h1 {
 }
 
 .message p {
-    line-height: 1.6;
+    line-height: 1.65;
     word-wrap: break-word;
-    font-size: 0.95rem;
+    font-size: 0.98rem;
     margin-bottom: 0;
 }
 
@@ -790,6 +802,60 @@ header h1 {
     border-top: 1px solid var(--border-color);
     opacity: 0;
     transition: opacity 0.2s ease;
+}
+
+/* Option A: keep assistant actions visible (user actions remain hover-only) */
+.message.assistant .message-actions {
+    opacity: 1;
+}
+
+/* LM Studio-style prompt feedback row under assistant messages */
+.prompt-feedback {
+    margin-top: 0.35rem;
+    padding: 0.35rem 0.5rem;
+    border-radius: 10px;
+    font-size: 0.75rem;
+    line-height: 1.15;
+    letter-spacing: 0.02em;
+    color: rgba(255, 255, 255, 0.7);
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(6px);
+    user-select: text;
+}
+
+.message.user .prompt-feedback {
+    display: none;
+}
+
+/* When prompt feedback is rendered inside the assistant meta row */
+.message-actions .message-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    width: 100%;
+}
+
+.message-actions .message-meta-left {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.message-actions .message-meta-actions {
+    display: inline-flex;
+    gap: 0.25rem;
+    flex-shrink: 0;
+}
+
+.message-actions .message-meta-left .prompt-feedback {
+    margin-top: 0;
+    max-width: min(70ch, 100%);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .message.assistant:hover .message-actions,
@@ -812,10 +878,47 @@ header h1 {
     padding: 0;
 }
 
+/* Speak toggle: swap icon to a stop square when active */
+.action-btn[data-action="speak"] .icon-stop {
+    display: none;
+}
+
+.action-btn[data-action="speak"].is-active .icon-speak {
+    display: none;
+}
+
+.action-btn[data-action="speak"].is-active .icon-stop {
+    display: inline;
+}
+
+/* Make the stop icon read a touch bolder when active */
+.action-btn[data-action="speak"].is-active .icon-stop {
+    transform: scale(1.03);
+}
+
 .action-btn:hover {
     background: var(--accent-primary);
     color: white;
     transform: scale(1.1);
+}
+
+/* Micro-feedback states for action buttons */
+.action-btn.is-busy {
+    opacity: 0.75;
+    cursor: progress;
+    transform: none;
+}
+
+.action-btn.is-success {
+    background: rgba(46, 204, 113, 0.18);
+    color: rgba(255, 255, 255, 0.95);
+    border: 1px solid rgba(46, 204, 113, 0.35);
+}
+
+.action-btn.is-active {
+    background: rgba(52, 152, 219, 0.18);
+    color: rgba(255, 255, 255, 0.95);
+    border: 1px solid rgba(52, 152, 219, 0.35);
 }
 
 .action-btn svg {
@@ -960,6 +1063,10 @@ header h1 {
     padding: 1rem 1.25rem;
     border-bottom: 1px solid var(--border-color);
     flex-shrink: 0;
+    /* Some flyout bodies (iframes/absolute content) can accidentally sit above the header.
+       Keep the header + close button reliably clickable. */
+    position: relative;
+    z-index: 2;
 }
 
 .flyout-title {
@@ -987,11 +1094,96 @@ header h1 {
 .flyout-title-icon.audio { background: var(--accent-primary); }
 .flyout-title-icon.calendar { background: var(--accent-warning); }
 
+/* Give the calendar a bit more room than the default flyout, since it's a two-panel layout. */
+.flyout-container.open[data-flyout="calendar"] {
+    width: min(620px, 95vw);
+}
+
 /* Calendar flyout */
 .flyout-calendar {
     display: flex;
     flex-direction: column;
     gap: 14px;
+}
+
+.calendar-agenda-title {
+    margin-top: 6px;
+}
+
+.calendar-month {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 6px;
+}
+
+.calendar-month-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.calendar-month-title {
+    font-weight: 700;
+    font-size: 14px;
+    color: rgba(255, 255, 255, 0.9);
+    flex: 1;
+    min-width: 0;
+}
+
+.calendar-month-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.calendar-month-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 8px;
+    padding: 8px;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.calendar-month-weekday {
+    text-align: center;
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.6);
+    padding: 4px 0;
+}
+
+.calendar-month-day {
+    height: 42px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.04);
+    color: rgba(255, 255, 255, 0.9);
+    cursor: pointer;
+    transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.calendar-month-day:hover {
+    transform: translateY(-1px);
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.14);
+}
+
+.calendar-month-day.out-month {
+    color: rgba(255, 255, 255, 0.35);
+    background: rgba(255, 255, 255, 0.02);
+}
+
+.calendar-month-day.is-today {
+    border-color: rgba(var(--accent-rgb), 0.65);
+}
+
+.calendar-month-day.is-selected {
+    background: rgba(var(--accent-rgb), 0.22);
+    border-color: rgba(var(--accent-rgb), 0.75);
+    box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.18);
 }
 
 .flyout-calendar-toolbar {
@@ -1278,6 +1470,36 @@ header h1 {
 }
 
 /* ========================================
+   Skill Macros (Skills flyout)
+======================================== */
+
+.skill-macros-card {
+    transition: background var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.skill-macros-card:hover {
+    background: rgba(255, 255, 255, 0.04);
+}
+
+.skill-macros-card.is-selected {
+    border-color: var(--accent-primary);
+    background: rgba(112, 91, 255, 0.12);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-primary) 45%, transparent);
+}
+
+/* When a macro card is selected, suppress inner button focus rings/active shading that can
+   look like a second selection. Keep hover/press behavior for unselected cards. */
+.skill-macros-card.is-selected button:focus,
+.skill-macros-card.is-selected button:focus-visible {
+    outline: none;
+    box-shadow: none;
+}
+
+.skill-macros-card.is-selected button:active {
+    filter: none;
+}
+
+/* ========================================
    Settings Modal
 ======================================== */
 
@@ -1315,12 +1537,14 @@ header h1 {
     z-index: 1000;
     opacity: 0;
     visibility: hidden;
+    pointer-events: none;
     transition: all var(--transition-normal);
 }
 
 .modal.visible {
     opacity: 1;
     visibility: visible;
+    pointer-events: auto;
 }
 
 .modal-content {
@@ -1841,8 +2065,15 @@ header h1 {
         max-height: 30vh;
     }
     
-    .flyout-tabs {
-        display: none;
+    /*
+      On genuinely small mobile screens, hide the fixed flyout tab rail.
+      (Some desktop setups can report smaller heights/widths; this keeps tabs
+      visible in typical desktop browser windows.)
+    */
+    @media (max-width: 520px) {
+        .flyout-tabs {
+            display: none;
+        }
     }
     
     /* Hide keyboard hint on mobile (no keyboard) */
@@ -2434,7 +2665,8 @@ header h1 {
 
 .music-player {
     position: fixed;
-    bottom: 100px;
+    /* Keep it above the chat input area and the OS/browser safe area. */
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 120px);
     left: 50%;
     transform: translateX(-50%);
     background: var(--surface-elevated);
@@ -2445,14 +2677,29 @@ header h1 {
     z-index: 1000;
     transition: all 0.3s ease;
     overflow: hidden;
-    min-width: 380px;
-    max-width: 450px;
+    /* Make it responsive so it doesn't crowd smaller layouts. */
+    width: min(440px, calc(100vw - 2rem));
+    min-width: 280px;
+    max-width: 440px;
 }
 
 .music-player.hidden {
     opacity: 0;
     transform: translateX(-50%) translateY(20px);
     pointer-events: none;
+}
+
+/* On short screens, float the mini player higher to avoid overlapping input controls. */
+@media (max-height: 760px) {
+    .music-player {
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 160px);
+    }
+}
+
+@media (max-height: 640px) {
+    .music-player {
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 190px);
+    }
 }
 
 .music-player-inner {
@@ -2476,6 +2723,241 @@ header h1 {
 
 .music-player.paused .music-art {
     animation: none;
+}
+
+/* ========================================
+   Music flyout panel (library + queue)
+======================================== */
+
+.music-panel.hidden {
+    display: none;
+}
+
+.music-panel {
+    height: 100%;
+}
+
+.music-panel-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    height: 100%;
+    padding: 0.75rem;
+}
+
+.music-panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.music-panel-header h3 {
+    margin: 0;
+    font-size: 1.1rem;
+}
+
+.music-panel-actions {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.music-panel-actions button {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--text-primary);
+    padding: 0.4rem 0.65rem;
+    border-radius: 0.6rem;
+    font-size: 0.85rem;
+}
+
+.music-panel-actions button:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.music-split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+    flex: 1;
+    min-height: 0;
+}
+
+@media (max-width: 960px) {
+    .music-split {
+        grid-template-columns: 1fr;
+    }
+}
+
+.music-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 1rem;
+    padding: 0.75rem;
+    min-height: 0;
+}
+
+.music-section-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.music-section-header h4 {
+    margin: 0;
+    font-size: 0.95rem;
+}
+
+.music-subtle {
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
+.music-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    overflow: auto;
+    padding-right: 0.25rem;
+}
+
+.music-empty {
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+    padding: 0.5rem 0.25rem;
+}
+
+.music-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.6rem 0.7rem;
+    border-radius: 0.85rem;
+    background: rgba(0, 0, 0, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.music-row-main {
+    min-width: 0;
+}
+
+.music-row-title {
+    font-weight: 600;
+    font-size: 0.92rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.music-row-meta {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+.music-row-actions {
+    display: flex;
+    gap: 0.4rem;
+    flex-shrink: 0;
+}
+
+.music-row-btn {
+    background: rgba(99, 102, 241, 0.18);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    color: var(--text-primary);
+    padding: 0.35rem 0.55rem;
+    border-radius: 0.65rem;
+    font-size: 0.82rem;
+}
+
+.music-row-btn:hover {
+    background: rgba(99, 102, 241, 0.25);
+}
+
+.music-nowplaying {
+    margin-top: 0.5rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.music-nowplaying-title {
+    font-weight: 700;
+    font-size: 0.95rem;
+}
+
+.music-nowplaying-meta {
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+    margin-top: 0.15rem;
+}
+
+.music-nowplaying-controls {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 0.65rem;
+}
+
+.music-nowplaying-controls button {
+    flex: 1;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--text-primary);
+    padding: 0.55rem 0.75rem;
+    border-radius: 0.8rem;
+    font-weight: 600;
+}
+
+.music-nowplaying-controls button:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.music-playlists {
+    margin-top: 0.75rem;
+}
+
+.music-playlist-row {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 0.4rem;
+    margin-bottom: 0.4rem;
+}
+
+.music-input {
+    flex: 1;
+    background: rgba(0, 0, 0, 0.25);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--text-primary);
+    border-radius: 0.75rem;
+    padding: 0.55rem 0.7rem;
+    outline: none;
+}
+
+.music-input::placeholder {
+    color: var(--text-secondary);
+}
+
+.music-playlist-row button {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--text-primary);
+    padding: 0.55rem 0.8rem;
+    border-radius: 0.8rem;
+    font-weight: 600;
+}
+
+.music-playlist-row button:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.music-privacy-note {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+    line-height: 1.3;
 }
 
 @keyframes music-art-pulse {
@@ -2930,17 +3412,22 @@ header h1 {
     align-items: center;
     padding: 1rem;
     border-bottom: 1px solid var(--border-color);
+    gap: 0.75rem;
 }
 
 .history-header h3 {
     margin: 0;
     font-size: 1rem;
     color: var(--text-primary);
+    flex: 1;
+    min-width: 0;
 }
 
 .history-actions {
     display: flex;
     gap: 0.5rem;
+    flex-wrap: wrap;
+    justify-content: flex-end;
 }
 
 .history-actions button {
@@ -3008,6 +3495,15 @@ header h1 {
     font-size: 0.85rem;
     color: var(--text-primary);
     line-height: 1.4;
+}
+
+.history-section-title {
+    margin: 14px 0 8px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
 }
 
 .history-empty {

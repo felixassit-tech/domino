@@ -1,35 +1,38 @@
-# Felix (Voice Agent) – Copilot coding instructions
+# Felix (local realtime voice agent) — Copilot instructions
 
 ## Big picture
-- This repo is primarily a **local, realtime voice assistant**: browser UI streams 16kHz PCM audio over **WebSocket** to a **FastAPI** server which runs VAD → STT → LLM(+tools) → TTS with barge‑in.
-- Main entrypoint: `server/main.py` (FastAPI app + websocket + state machine + admin telemetry buffers).
-- Web UI is **vanilla HTML/JS** served by the FastAPI app (see `frontend/` and static assets).
-- Image generation is integrated via an **embedded ComfyUI** checkout in `comfy/` and a thin subprocess wrapper in `server/comfy_service.py`.
-- There’s also a separate TypeScript MCP server project under `mcpart/` (treat it as a sibling project with its own scripts/deps).
+- FastAPI + WebSocket voice loop: browser streams **16kHz PCM16** → server does **VAD → STT → LLM (+tools) → TTS** with barge‑in. Entry: `server/main.py` (`/ws`, `lifespan()`).
+- Audio state machine is session-driven (IDLE/LISTENING/PROCESSING/SPEAKING/INTERRUPTED). Core orchestration is in `server/audio/pipeline.py` (`AudioPipeline._process_speech`, `_handle_barge_in`).
+- Frontend is vanilla ES modules (no build): `frontend/index.html` loads `frontend/static/app.module.js` (`VoiceAgentApp`). Legacy nomodule fallback exists in `frontend/static/app.js` + `frontend/static/audio.js`.
+- Tools are first-class and stream back to the UI: define in `server/tools/registry.py` (`@tool_registry.register(...)`), execute via `server/tools/executor.py` (`ToolResult`, concurrency+timeouts). If a tool needs UI, return a `ToolResult.flyout` payload.
+- Image generation is via embedded ComfyUI in `comfy/`; extend through `server/comfy_service.py` (don’t patch ComfyUI unless unavoidable).
+- There’s a separate TypeScript subproject under `mcpart/` with its own lifecycle; don’t mix its deps/build with the Python server.
 
-## Developer workflows (what to run)
-- Preferred local start (creates venv, installs deps, checks Ollama/OpenMemory/MPD): `./run.sh` (or `./run.sh --foreground --reload`).
-- Alternate launcher that opens a Chromium “app window”: `./launch.sh`.
-- Python deps are top-level: `requirements.txt` (the ComfyUI subtree has its own deps/config).
-- Playwright tests live in `tests/` and run via `package.json` scripts; config is `playwright.config.js` (defaults `FELIX_BASE_URL=http://localhost:8000`).
+## Critical workflows (what devs actually run)
+- Start/stop (creates venv, installs deps, checks Ollama/OpenMemory/MPD): `./run.sh` (or `./run.sh start|stop|restart|status`). Dev loop: `./run.sh --foreground --reload`.
+- Playwright E2E: `package.json` scripts (`test`, `test:phase1`, `test:ui`), config `playwright.config.js`. Tests auto-start Felix via `tests/global-setup.js` (reuses an already-running server) and stop it via `tests/global-teardown.js`. Base URL: `FELIX_BASE_URL`.
 
-## Conventions & patterns to follow
-- Configuration is via Pydantic settings in `server/config.py` (env-driven; `.env` supported). Prefer adding new settings there rather than ad-hoc `os.getenv` calls.
-- Auth/admin is **mixed-mode** and easy to break if you bypass helpers:
-	- Gate user pages/APIs with `require_auth_cookie()` / `get_current_user_from_cookie()` (see `server/main.py`). This relies on the auth manager’s cookie session (`felix_session`).
-	- Tokens are validated via `get_auth_manager().validate_token(...)` and admin checks via `get_auth_manager().is_admin(...)` (see `server/main.py`).
-	- Gate admin endpoints with `require_admin()` (see `server/main.py`). When `settings.enable_auth=True`, it accepts (in order) `Authorization: Bearer <token>`, then `X-Admin-Token`, then the `felix_session` cookie. When auth is off, it falls back to `settings.admin_token`.
-	- When adding new endpoints, don’t re-implement token parsing—use `_resolve_auth_token()` / `require_admin()` so the accepted auth modes stay consistent.
-- Tools are first-class:
-	- Register with `server/tools/registry.py` (`@tool_registry.register(...)`), and execution results flow through `server/tools/executor.py` (`ToolResult`).
-	- Tool handler can be sync or async; sync handlers run in a threadpool.
-- Structured logging uses `structlog` (see `server/main.py`). Prefer adding fields (e.g. `logger.info("event", key=value)`) over free-form strings.
-- ComfyUI integration:
-	- Don’t edit ComfyUI core unless required. Felix talks to it through `ComfyUIService` (subprocess + HTTP `/system_stats`, `/queue`, etc.).
-	- If adding image-gen features, prefer extending `server/comfy_service.py` + Felix tools rather than patching `comfy/`.
+## Project conventions (don’t fight these)
+- Config is Pydantic `Settings` in `server/config.py` (supports `.env`). Prefer adding settings there over ad-hoc `os.getenv`.
+- OpenMemory is part of the core stack (memory features + status light): `./run.sh` expects an OpenMemory backend on `http://localhost:8080` and will attempt to start it. Felix should still boot without it (degraded: memory features/tools unavailable).
+- Auth is mixed-mode; don’t re-implement token parsing:
+  - User routes: `require_auth_cookie()` / `get_current_user_from_cookie()` in `server/main.py` (cookie: `felix_session`).
+  - Admin routes: `require_admin()` accepts `Authorization: Bearer …`, then `X-Admin-Token`, then `felix_session` cookie.
+- UI plugin/flyout modules: server discovers `frontend/modules/<name>/module.json` and serves JS via `/modules`; UI hydrates tabs from `GET /api/ui/modules` (`VoiceAgentApp.loadUiModules()`), and per-user enablement persists at `data/users/<username>/ui_modules.json` via `server/storage/ui_modules_persistence.py`.
+- Logging is `structlog` in `server/main.py`; log structured fields (`logger.info("event", key=value)`). Enable extra noise with `FELIX_DEBUG=1`.
 
-## Where to look first
-- Realtime audio/websocket pipeline + lifecycle hooks: `server/main.py` (look at `lifespan()` and websocket handling).
-- Defaults & flags (auth, tracing, models): `server/config.py`.
-- Tool discovery/execution: `server/tools/registry.py`, `server/tools/executor.py`.
-- Frontend UI entry: `frontend/index.html` (no build step).
+## WebSocket “gotchas”
+- Client sends **binary audio frames** where byte 0 is “TTS playing” flag and the rest is PCM; control messages are JSON with `type` fields (`start_listening`, `interrupt`, etc.). See `frontend/static/app.module.js` (`sendAudio`, `send`) and `server/main.py` (`websocket_endpoint()`).
+
+## Status lights wiring
+- The 3 header lights live in `frontend/index.html` (ids: `lightChat`, `lightStt`, `lightTts`) and are driven client-side by `VoiceAgentApp.initSubsystemStatus()` + `updateSubsystemDerivedStatus()` in `frontend/static/app.module.js` (Chat: WS open/close; STT/TTS: `handleStateChange()` + mic/mute events). Server health is exposed at `GET /health` (and `GET /api/admin/health` for the admin UI) in `server/main.py`.
+
+## Concrete example (copy this pattern)
+- Canonical flyout tool result: `server/tools/builtin/flyout_demo_tools.py` (`demo_flyout`) returns `{ text, flyout: { moduleId, title, payload, focus, replace } }`, which `server/main.py` forwards to the UI as a `type:"flyout"` WebSocket message.
+
+## Where to change things first
+- WebSocket routing, auth, module discovery: `server/main.py`.
+- VAD/barge-in + pipeline flow: `server/audio/pipeline.py`.
+- Tool wiring: `server/tools/*`.
+- Frontend WS handling + flyouts: `frontend/static/app.module.js`.
+																																																																																	

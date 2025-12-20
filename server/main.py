@@ -17,10 +17,13 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel
 import time
 from collections import deque
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from fastapi.responses import RedirectResponse
+import httpx
 import structlog
 
 from .config import Settings, get_settings, settings
@@ -50,6 +53,28 @@ from .storage.calendar_persistence import (
 from .storage.ui_modules_persistence import load_ui_modules, set_module_enabled
 from .comfy_service import initialize_comfy_service, shutdown_comfy_service, get_comfy_service
 
+# Memory Timeline (OpenMemory-first, local fallback)
+from .memory.service import get_memory_store_resilient, ensure_user_seed
+
+# Skill Builder macros
+from .macros.store import MacroStore
+from .macros.runner import MacroRunner
+from .macros.service import default_allowed_macro_tools
+
+# Podcast Mode
+from .podcast.service import PodcastService
+
+
+def _atomic_write_json(path: Path, data: object) -> None:
+    """Write JSON atomically (best effort)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + f".tmp.{uuid.uuid4().hex}")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, path)
+
 
 # Configure structured logging
 structlog.configure(
@@ -67,6 +92,15 @@ structlog.configure(
 )
 
 logger = structlog.get_logger()
+
+# Optional debug logging (kept off by default to avoid noisy CLI/test output).
+# Enable with FELIX_DEBUG=1
+FELIX_DEBUG = os.getenv("FELIX_DEBUG", "0") not in ("", "0", "false", "False")
+
+
+class AdminExecuteToolRequest(BaseModel):
+    name: str
+    arguments: dict = {}
 
 # Admin telemetry buffers
 ADMIN_EVENT_LIMIT = 200
@@ -276,6 +310,11 @@ app.mount("/static", StaticFiles(directory=frontend_path / "static"), name="stat
 # Frontend-only plugin modules (served as static files so the browser can import())
 app.mount("/modules", StaticFiles(directory=frontend_path / "modules"), name="modules")
 
+# Repo docs (markdown + reference docs). Useful for in-app help links.
+docs_path = Path(__file__).parent.parent / "docs"
+if docs_path.exists():
+    app.mount("/docs", StaticFiles(directory=docs_path), name="docs")
+
 
 @app.get("/")
 async def index():
@@ -305,6 +344,148 @@ async def service_worker():
         frontend_path / "sw.js",
         media_type="application/javascript"
     )
+
+
+@app.get("/api/history")
+async def api_history(request: Request):
+    """Return persisted chat history for the current browser session.
+
+    The frontend History flyout shows this alongside its in-memory (browser) history.
+    This is intentionally best-effort: if no history exists, return an empty list.
+    """
+    # Local history is keyed by the same browser/session id used by the websocket.
+    # For the UI, we accept either the normal auth cookie or a raw client_id cookie.
+    client_id = request.cookies.get("felix_session") or request.cookies.get("client_id")
+
+    if not client_id:
+        return {"messages": []}
+
+    try:
+        messages = load_local_history(client_id) or []
+    except Exception:
+        logger.exception("Failed to load local chat history", client_id=client_id)
+        messages = []
+
+    # Keep shape stable for the UI.
+    if not isinstance(messages, list):
+        messages = []
+    return {"messages": messages}
+
+
+@app.post("/api/history/new")
+async def api_history_new(request: Request):
+    """Archive the current chat session and start a fresh one.
+
+    This is keyed off the same cookie as /api/history (felix_session or client_id).
+    We archive both:
+      1) the on-disk persisted history (data/users/<id>/history.json), and
+      2) the active in-memory conversation history if a websocket session exists.
+
+    Then we clear both histories.
+
+    Returns: {"archived": bool, "archive_path": str | None}
+    """
+
+    client_id = request.cookies.get("felix_session") or request.cookies.get("client_id")
+    if not client_id:
+        raise HTTPException(status_code=401, detail="Missing session")
+
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    safe_id = "".join(ch for ch in client_id if ch.isalnum() or ch in ("-", "_")) or "session"
+
+    archives_dir = Path(settings.data_dir).resolve() / "users" / safe_id / "archives"
+    archive_file = archives_dir / f"history-{ts}.json"
+
+    payload = {
+        "archived_at": ts,
+        "client_id": client_id,
+        "persisted": [],
+        "active_session": [],
+    }
+
+    archived = False
+    archive_path: Optional[str] = None
+
+    try:
+        payload["persisted"] = load_local_history(client_id) or []
+    except Exception:
+        logger.exception("Failed to load local history for archive", client_id=client_id)
+
+    try:
+        sess = manager.sessions.get(client_id)
+        if sess:
+            payload["active_session"] = sess.conversation_history.get_messages(include_system=False)
+    except Exception:
+        logger.exception("Failed to snapshot active session history for archive", client_id=client_id)
+
+    try:
+        has_any = bool(payload.get("persisted")) or bool(payload.get("active_session"))
+        if has_any:
+            await asyncio.to_thread(_atomic_write_json, archive_file, payload)
+            archived = True
+            archive_path = str(archive_file)
+    except Exception:
+        logger.exception("Failed to write history archive", client_id=client_id, path=str(archive_file))
+
+    # Clear local + in-memory histories (best-effort).
+    try:
+        save_local_history(client_id, [])
+    except Exception:
+        logger.exception("Failed to clear local history", client_id=client_id)
+
+    try:
+        sess = manager.sessions.get(client_id)
+        if sess:
+            sess.conversation_history.clear()
+    except Exception:
+        logger.exception("Failed to clear in-memory conversation history", client_id=client_id)
+
+    return {"archived": archived, "archive_path": archive_path}
+
+
+@app.api_route("/comfyui", methods=["GET"], include_in_schema=False)
+@app.api_route("/comfyui/{path:path}", methods=["GET"], include_in_schema=False)
+async def comfyui_proxy(request: Request, path: str = ""):
+    """Proxy the embedded ComfyUI web UI into Felix.
+
+    This keeps the launch UX simple: the frontend can iframe `/comfyui` and the server
+    will start/relay to the local ComfyUI instance.
+    """
+    svc = get_comfy_service()
+    if not svc:
+        raise HTTPException(status_code=503, detail="ComfyUI service is not available")
+
+    if not svc.is_running:
+        started = await svc.start()
+        if not started:
+            raise HTTPException(status_code=503, detail="Failed to start ComfyUI service")
+
+    upstream_base = svc.base_url.rstrip("/")
+
+    # Normalize and preserve query string.
+    upstream_path = f"/{path}" if path else "/"
+    url = f"{upstream_base}{upstream_path}"
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+
+    # Make relative asset links work better by ensuring /comfyui gets a trailing slash.
+    if request.url.path == "/comfyui" and not request.url.query:
+        return RedirectResponse(url="/comfyui/", status_code=307)
+
+    async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+        r = await client.get(url)
+
+    headers = dict(r.headers)
+    # Remove headers that can cause issues when proxying.
+    headers.pop("content-encoding", None)
+    headers.pop("content-length", None)
+    headers.pop("transfer-encoding", None)
+    headers.pop("connection", None)
+
+    # Allow the Felix UI to iframe this path.
+    headers["x-frame-options"] = "SAMEORIGIN"
+
+    return Response(content=r.content, status_code=r.status_code, media_type=headers.get("content-type"), headers=headers)
 
 
 @app.get("/health")
@@ -402,6 +583,34 @@ async def admin_events_feed(_: None = Depends(require_admin)):
 @app.get("/api/admin/logs")
 async def admin_logs_feed(_: None = Depends(require_admin)):
     return {"logs": list(admin_logs)}
+
+
+@app.post("/api/admin/tools/execute")
+async def admin_execute_tool(payload: AdminExecuteToolRequest, _: None = Depends(require_admin)):
+    """Execute a tool by name (admin only).
+
+    This is intended for deterministic demos and debugging without requiring an LLM backend.
+
+    Request body:
+      {"name": "demo_flyout", "arguments": {"variant": "basic"}}
+    """
+
+    name = (payload.name or "").strip()
+    arguments = payload.arguments or {}
+    if not name:
+        raise HTTPException(status_code=400, detail="Tool name required")
+
+    try:
+        result = await tool_executor.execute(name, arguments)
+    except ValueError:
+        # ToolExecutor uses ValueError for tool-not-found.
+        raise HTTPException(status_code=404, detail="Tool not found")
+    except Exception:
+        # Avoid leaking internal exception strings.
+        raise HTTPException(status_code=500, detail="Tool execution failed")
+
+    # ToolExecutor returns ToolResult; expose it in a stable JSON shape.
+    return {"success": result.success, "result": result.result, "error": result.error}
 
 
 @app.post("/api/auth/login")
@@ -638,6 +847,513 @@ async def get_models(
         return {"models": [], "error": f"Backend unavailable: {backend}. {str(e)}"}
 
 
+# -------------------- Memory Timeline (per-user) --------------------
+
+
+def _memory_username_for_request(
+    request: Request,
+    authorization: Optional[str],
+    token: Optional[str],
+) -> str:
+    """Resolve per-user bucket for memory.
+
+    - If auth is disabled, use a shared "default" bucket.
+    - If auth is enabled but the request is anonymous, use "anonymous".
+    """
+    if not settings.enable_auth:
+        return "default"
+
+    auth_token = _resolve_auth_token(request, authorization, token)
+    if not auth_token:
+        return "anonymous"
+
+    username = get_auth_manager().validate_token(auth_token)
+    return username or "anonymous"
+
+
+@app.post("/api/memory/search")
+async def api_memory_search(
+    payload: dict,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid payload")
+
+    query = payload.get("query", "")
+    cursor = payload.get("cursor")
+    limit_raw = payload.get("limit", 25)
+    try:
+        limit = int(limit_raw)
+    except Exception:
+        limit = 25
+    limit = max(1, min(limit, 100))
+
+    username = _memory_username_for_request(request, authorization, token)
+    ensure_user_seed(username)
+    store = get_memory_store_resilient()
+    result = await store.search(username=username, query=str(query or ""), limit=limit, cursor=cursor)
+    return result.to_dict()
+
+
+@app.post("/api/memory/pin")
+async def api_memory_pin(
+    payload: dict,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid payload")
+    memory_id = payload.get("id")
+    pinned = payload.get("pinned")
+    if not isinstance(memory_id, str) or not memory_id:
+        raise HTTPException(status_code=400, detail="Payload must include 'id'")
+    if not isinstance(pinned, bool):
+        raise HTTPException(status_code=400, detail="Payload must include boolean 'pinned'")
+
+    username = _memory_username_for_request(request, authorization, token)
+    store = get_memory_store_resilient()
+    changed = await store.pin(username=username, memory_id=memory_id, pinned=pinned)
+    return {"success": True, "changed": bool(changed), "id": memory_id, "pinned": pinned}
+
+
+@app.post("/api/memory/forget")
+async def api_memory_forget(
+    payload: dict,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid payload")
+    memory_id = payload.get("id")
+    if not isinstance(memory_id, str) or not memory_id:
+        raise HTTPException(status_code=400, detail="Payload must include 'id'")
+
+    username = _memory_username_for_request(request, authorization, token)
+    store = get_memory_store_resilient()
+    deleted = await store.forget(username=username, memory_id=memory_id)
+    return {"success": True, "deleted": bool(deleted), "id": memory_id}
+
+
+# -------------------- Skill Builder macros --------------------
+
+
+@app.get("/api/macros/allowed_tools")
+async def api_macros_allowed_tools(
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    # Per-user for future, but currently same allowlist.
+    _ = _memory_username_for_request(request, authorization, token)
+    return {"tools": default_allowed_macro_tools()}
+
+
+@app.get("/api/macros")
+async def api_macros_list(
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    username = _memory_username_for_request(request, authorization, token)
+    store = MacroStore()
+    macros = store.list(username)
+    return {"macros": [m.to_dict() for m in macros]}
+
+
+@app.post("/api/macros")
+async def api_macros_upsert(
+    payload: dict,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid payload")
+
+    name = payload.get("name")
+    description = payload.get("description", "")
+    steps = payload.get("steps")
+    tags = payload.get("tags")
+    macro_id = payload.get("id")
+
+    if not isinstance(name, str) or not name.strip():
+        raise HTTPException(status_code=400, detail="Payload must include 'name'")
+    if not isinstance(description, str):
+        raise HTTPException(status_code=400, detail="'description' must be a string")
+    if not isinstance(steps, list) or not steps:
+        raise HTTPException(status_code=400, detail="Payload must include non-empty 'steps' array")
+    if tags is not None and not isinstance(tags, list):
+        raise HTTPException(status_code=400, detail="'tags' must be an array")
+    if macro_id is not None and not isinstance(macro_id, str):
+        raise HTTPException(status_code=400, detail="'id' must be a string")
+
+    allowed = set(default_allowed_macro_tools())
+    for s in steps:
+        if not isinstance(s, dict):
+            raise HTTPException(status_code=400, detail="Each step must be an object")
+        tool = s.get("tool")
+        args = s.get("arguments")
+        if not isinstance(tool, str) or not tool:
+            raise HTTPException(status_code=400, detail="Each step must include 'tool'")
+        if tool not in allowed:
+            raise HTTPException(status_code=400, detail=f"Tool not allowed: {tool}")
+        if args is not None and not isinstance(args, dict):
+            raise HTTPException(status_code=400, detail="'arguments' must be an object")
+
+    username = _memory_username_for_request(request, authorization, token)
+    store = MacroStore()
+    macro = store.upsert(
+        username=username,
+        name=name.strip(),
+        description=description,
+        steps=steps,
+        tags=list(tags or []),
+        macro_id=macro_id,
+    )
+    return {"macro": macro.to_dict()}
+
+
+@app.delete("/api/macros/{macro_id}")
+async def api_macros_delete(
+    macro_id: str,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    if not macro_id:
+        raise HTTPException(status_code=400, detail="Missing macro id")
+    username = _memory_username_for_request(request, authorization, token)
+    store = MacroStore()
+    deleted = store.delete(username, macro_id)
+    return {"success": True, "deleted": bool(deleted), "id": macro_id}
+
+
+@app.post("/api/macros/{macro_id}/run")
+async def api_macros_run(
+    macro_id: str,
+    payload: dict,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    if not isinstance(payload, dict):
+        payload = {}
+
+    username = _memory_username_for_request(request, authorization, token)
+    store = MacroStore()
+    macro = store.get(username, macro_id)
+    if not macro:
+        raise HTTPException(status_code=404, detail="Macro not found")
+
+    runner = MacroRunner(allowed_tools=default_allowed_macro_tools())
+    stop_on_error = payload.get("stop_on_error", True)
+    if not isinstance(stop_on_error, bool):
+        stop_on_error = True
+
+    result = await runner.run(macro=macro.to_dict(), stop_on_error=stop_on_error)
+    return {"ok": bool(result.ok), "events": list(result.events)}
+
+
+# -------------------- Podcast Mode (per-user) --------------------
+
+
+def _podcast_username_for_request(
+    request: Request,
+    authorization: Optional[str],
+    token: Optional[str],
+) -> str:
+    """Resolve which per-user bucket to use for Podcast Mode persistence.
+
+    Mirrors the Memory Timeline + Macros behavior: when auth is disabled we store
+    in a shared "default" bucket.
+    """
+    return _memory_username_for_request(request, authorization, token)
+
+
+async def _podcast_playback_loop(
+    *,
+    client_id: str,
+    username: str,
+    voice: str,
+    voice_speed: float,
+) -> None:
+    """Background per-connection playback loop for Podcast Mode.
+
+    Behavior:
+    - Reads persisted playback state + episode content.
+    - When `playing=True`, streams one segment at a time via the existing audio
+      message protocol (`type: audio`, base64 PCM).
+    - After sending audio chunks for a segment, waits for client `playback_done`
+      before advancing to the next segment.
+    - Stops promptly when session is interrupted (barge-in) or playback is
+      paused/stopped.
+    """
+
+    svc = PodcastService()
+
+    # We reuse the existing session state machine.
+    session = manager.sessions.get(client_id)
+    if not session:
+        return
+
+    # The client signals audio playback completion via the normal control message.
+    playback_done_event = manager.podcast_playback_done_events.get(client_id)
+    if not playback_done_event:
+        playback_done_event = asyncio.Event()
+        manager.podcast_playback_done_events[client_id] = playback_done_event
+
+    logger.info("podcast_loop_started", client_id=client_id, username=username)
+    try:
+        while True:
+            await asyncio.sleep(0.05)
+
+            pb = svc.get_playback(username)
+            if not pb.playing:
+                continue
+
+            if not pb.episode_id:
+                # Nothing queued; auto-pause.
+                svc.set_playing(username, False)
+                continue
+
+            ep = svc.get_episode(username, pb.episode_id)
+            if not ep or not ep.segments:
+                svc.set_playing(username, False)
+                continue
+
+            if pb.segment_index >= len(ep.segments):
+                # Reached the end.
+                svc.set_playing(username, False)
+                await manager.send_json(
+                    client_id,
+                    {
+                        "type": "podcast_status",
+                        "state": "ended",
+                        "episodeId": pb.episode_id,
+                    },
+                )
+                continue
+
+            seg = ep.segments[pb.segment_index]
+
+            # Tell UI what we're about to play.
+            await manager.send_json(
+                client_id,
+                {
+                    "type": "podcast_status",
+                    "state": "speaking",
+                    "episodeId": ep.id,
+                    "episodeTitle": ep.title,
+                    "segmentIndex": pb.segment_index,
+                    "segmentId": seg.id,
+                    "segmentTitle": seg.title,
+                },
+            )
+
+            # Clear any previous completion signal.
+            playback_done_event.clear()
+
+            # Enter SPEAKING mode and stream TTS.
+            session.set_state(SessionState.SPEAKING)
+            await manager.send_json(client_id, {"type": "state", "state": "speaking"})
+
+            with start_tts_span(len(seg.text or ""), voice) as tts_span:
+                tts = get_tts(voice)
+                tts.speaking_rate = voice_speed
+                audio_chunks_sent = 0
+                async for audio_chunk in tts.synthesize_streaming(seg.text or ""):
+                    if session.should_stop():
+                        logger.info("podcast_tts_interrupted", client_id=client_id)
+                        tts_span.set_attribute("interrupted", True)
+                        tts.cancel()
+                        break
+                    audio_chunks_sent += 1
+                    await manager.send_json(
+                        client_id,
+                        {
+                            "type": "audio",
+                            "data": base64.b64encode(audio_chunk).decode("utf-8"),
+                        },
+                    )
+                tts_span.set_attribute("audio_chunks", audio_chunks_sent)
+
+            # If we were interrupted (barge-in), pause Podcast Mode.
+            if session.should_stop() or session.state == SessionState.INTERRUPTED:
+                svc.set_playing(username, False)
+                await manager.send_json(
+                    client_id,
+                    {
+                        "type": "podcast_status",
+                        "state": "paused",
+                        "reason": "interrupted",
+                    },
+                )
+                continue
+
+            # Wait for the client to finish playing the audio.
+            # (The client always sends playback_done, even if its local state got weird.)
+            try:
+                await asyncio.wait_for(playback_done_event.wait(), timeout=45.0)
+            except asyncio.TimeoutError:
+                logger.warning("podcast_playback_done_timeout", client_id=client_id)
+
+            # Advance to next segment if still playing.
+            pb2 = svc.get_playback(username)
+            if pb2.playing and pb2.episode_id == ep.id and pb2.segment_index == pb.segment_index:
+                svc.skip(username, delta=1)
+
+    except asyncio.CancelledError:
+        logger.info("podcast_loop_cancelled", client_id=client_id, username=username)
+        raise
+    except Exception:
+        logger.exception("podcast_loop_error", client_id=client_id, username=username)
+    finally:
+        logger.info("podcast_loop_stopped", client_id=client_id, username=username)
+
+
+@app.get("/api/podcast/episodes")
+async def api_podcast_list_episodes(
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    username = _podcast_username_for_request(request, authorization, token)
+    svc = PodcastService()
+    episodes = [e.to_dict() for e in svc.list_episodes(username)]
+    playback = svc.get_playback(username).to_dict()
+    return {"episodes": episodes, "playback": playback, "username": username}
+
+
+@app.post("/api/podcast/episodes")
+async def api_podcast_upsert_episode(
+    payload: dict,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    if not isinstance(payload, dict):
+        payload = {}
+
+    title = (payload.get("title") or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="title is required")
+
+    username = _podcast_username_for_request(request, authorization, token)
+    svc = PodcastService()
+    episode = svc.upsert_episode(
+        username,
+        episode_id=payload.get("id") if isinstance(payload.get("id"), str) else None,
+        title=title,
+        description=payload.get("description") if isinstance(payload.get("description"), str) else "",
+        segments=payload.get("segments") if isinstance(payload.get("segments"), list) else None,
+    )
+    return {"episode": episode.to_dict()}
+
+
+@app.delete("/api/podcast/episodes/{episode_id}")
+async def api_podcast_delete_episode(
+    episode_id: str,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    if not episode_id:
+        raise HTTPException(status_code=400, detail="Missing episode id")
+    username = _podcast_username_for_request(request, authorization, token)
+    svc = PodcastService()
+    deleted = svc.delete_episode(username, episode_id)
+    return {"success": True, "deleted": bool(deleted), "id": episode_id}
+
+
+@app.get("/api/podcast/playback")
+async def api_podcast_get_playback(
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    username = _podcast_username_for_request(request, authorization, token)
+    svc = PodcastService()
+    return {"playback": svc.get_playback(username).to_dict(), "username": username}
+
+
+@app.post("/api/podcast/queue")
+async def api_podcast_queue_episode(
+    payload: dict,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    if not isinstance(payload, dict):
+        payload = {}
+    episode_id = payload.get("episode_id")
+    if not isinstance(episode_id, str) or not episode_id:
+        raise HTTPException(status_code=400, detail="episode_id is required")
+
+    start_index = payload.get("start_index", 0)
+    if not isinstance(start_index, int):
+        start_index = 0
+
+    username = _podcast_username_for_request(request, authorization, token)
+    svc = PodcastService()
+    if not svc.get_episode(username, episode_id):
+        raise HTTPException(status_code=404, detail="Episode not found")
+
+    pb = svc.queue_episode(username, episode_id, start_index=start_index)
+    return {"playback": pb.to_dict()}
+
+
+@app.post("/api/podcast/play")
+async def api_podcast_play(
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    username = _podcast_username_for_request(request, authorization, token)
+    svc = PodcastService()
+    pb = svc.get_playback(username)
+    if not pb.episode_id:
+        raise HTTPException(status_code=400, detail="No episode queued")
+    pb = svc.set_playing(username, True)
+    # Note: HTTP endpoints only toggle persisted playback state.
+    # The per-connection playback loop is started from the WebSocket side.
+    return {"playback": pb.to_dict()}
+
+
+@app.post("/api/podcast/pause")
+async def api_podcast_pause(
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    username = _podcast_username_for_request(request, authorization, token)
+    svc = PodcastService()
+    pb = svc.set_playing(username, False)
+    return {"playback": pb.to_dict()}
+
+
+@app.post("/api/podcast/skip")
+async def api_podcast_skip(
+    payload: dict,
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    token: Optional[str] = Header(default=None, alias="X-Admin-Token"),
+):
+    if not isinstance(payload, dict):
+        payload = {}
+    delta = payload.get("delta", 1)
+    if not isinstance(delta, int):
+        delta = 1
+
+    username = _podcast_username_for_request(request, authorization, token)
+    svc = PodcastService()
+    pb = svc.skip(username, delta=delta)
+    return {"playback": pb.to_dict()}
+
+
 # -------------------- UI modules (per-user) --------------------
 
 
@@ -698,6 +1414,10 @@ def _ui_modules_catalog() -> list[dict]:
                     if not isinstance(title, str) or not title:
                         continue
                     if not isinstance(entry, str) or not entry:
+                        continue
+
+                    # De-dupe in case a module is ever listed twice.
+                    if any(m.get("id") == module_id for m in modules):
                         continue
 
                     # Compute browser URL for entrypoint.
@@ -957,11 +1677,15 @@ class ConnectionManager:
     def __init__(self):
         self.active_connections: dict[str, WebSocket] = {}
         self.sessions: dict[str, Session] = {}
+        # Podcast Mode: per-connection playback loop tasks and flow control
+        self.podcast_tasks: dict[str, asyncio.Task] = {}
+        self.podcast_playback_done_events: dict[str, asyncio.Event] = {}
     
     async def connect(self, websocket: WebSocket, client_id: str):
         await websocket.accept()
         self.active_connections[client_id] = websocket
         self.sessions[client_id] = Session()
+        self.podcast_playback_done_events[client_id] = asyncio.Event()
         # Try to restore chat history for this client (best effort)
         try:
             saved_messages = load_local_history(client_id)
@@ -995,6 +1719,11 @@ class ConnectionManager:
             logger.exception("Failed to persist sessions after connect", client_id=client_id)
     
     def disconnect(self, client_id: str):
+        # Stop any Podcast Mode playback loop
+        task = self.podcast_tasks.pop(client_id, None)
+        if task:
+            task.cancel()
+        self.podcast_playback_done_events.pop(client_id, None)
         if client_id in self.active_connections:
             del self.active_connections[client_id]
         if client_id in self.sessions:
@@ -1164,7 +1893,14 @@ async def process_audio_pipeline(
     voice_speed: float = 1.0,
 ):
     """Process audio through the full pipeline."""
-    print(f"[DEBUG] process_audio_pipeline: state={session.state.name}, tts_playing={tts_playing}, audio_len={len(audio_data)}", flush=True)
+    if FELIX_DEBUG:
+        logger.debug(
+            "process_audio_pipeline",
+            state=session.state.name,
+            tts_playing=tts_playing,
+            audio_len=len(audio_data),
+            client_id=client_id,
+        )
     
     # Check for speaking timeout - auto-reset to IDLE if stuck
     if session.check_speaking_timeout():
@@ -1233,40 +1969,56 @@ async def process_audio_pipeline(
             _run_vad_process_chunk, vad, audio_data
         )
         
-        print(f"[DEBUG] VAD: is_speech={is_speech}, is_speaking={is_speaking}, speech_ended={speech_ended}, buffer={len(session.audio_buffer)}", flush=True)
+        if FELIX_DEBUG:
+            logger.debug(
+                "vad",
+                is_speech=is_speech,
+                is_speaking=is_speaking,
+                speech_ended=speech_ended,
+                buffer=len(session.audio_buffer),
+                client_id=client_id,
+            )
         
         # Only process when speech has ended AND we have enough audio
         if not speech_ended:
             return
         
-        print(f"[DEBUG] Speech ended. Buffer size: {len(session.audio_buffer)}", flush=True)
+        if FELIX_DEBUG:
+            logger.debug("speech_ended", buffer=len(session.audio_buffer), client_id=client_id)
 
         # Need minimum audio
         if len(session.audio_buffer) < 16000 * 0.5:  # 0.5 second minimum
             logger.debug("not_enough_audio", bytes=len(session.audio_buffer))
-            print(f"[DEBUG] Not enough audio: {len(session.audio_buffer)}", flush=True)
+            if FELIX_DEBUG:
+                logger.debug("not_enough_audio", buffer=len(session.audio_buffer), client_id=client_id)
             return
         
         # Try to acquire lock - if already processing, skip
         if session._processing_lock.locked():
             logger.debug("pipeline_already_running", client_id=client_id)
-            print("[DEBUG] Pipeline already running", flush=True)
+            if FELIX_DEBUG:
+                logger.debug("pipeline_already_running", client_id=client_id)
             return
         
-        print("[DEBUG] Acquiring lock...", flush=True)
+        if FELIX_DEBUG:
+            logger.debug("acquiring_pipeline_lock", client_id=client_id)
         async with session._processing_lock:
-            print(f"[DEBUG] Lock acquired. State: {session.state}", flush=True)
+            if FELIX_DEBUG:
+                logger.debug("pipeline_lock_acquired", state=str(session.state), client_id=client_id)
             # Double-check state after acquiring lock
             if session.state != SessionState.LISTENING:
-                print(f"[DEBUG] State mismatch: {session.state}", flush=True)
+                if FELIX_DEBUG:
+                    logger.debug("state_mismatch", state=str(session.state), client_id=client_id)
                 return
             
             if len(session.audio_buffer) < 16000:  # 0.5 sec at 16kHz, 16-bit
-                print(f"[DEBUG] Buffer too small inside lock: {len(session.audio_buffer)}", flush=True)
+                if FELIX_DEBUG:
+                    logger.debug("buffer_too_small", buffer=len(session.audio_buffer), client_id=client_id)
                 return
             
             logger.info("processing_audio", buffer_bytes=len(session.audio_buffer))
-            print(f"[DEBUG] Processing audio! Bytes: {len(session.audio_buffer)}", flush=True)
+            if FELIX_DEBUG:
+                logger.debug("processing_audio", bytes=len(session.audio_buffer), client_id=client_id)
             
             # Get audio and clear buffer
             audio_bytes = bytes(session.audio_buffer)
@@ -1478,29 +2230,35 @@ async def process_audio_pipeline(
                                         pass
                     
                     llm_span.set_attribute("response_length", len(full_response))
-            
-                        # If no text response but tools were called, get follow-up response from LLM
-                        # This lets the LLM generate a natural language response using the tool results
+
+                    # If no text response but tools were called, get follow-up response from LLM.
+                    # This lets the LLM generate a natural language response using the tool results.
                     if not full_response and session.conversation_history.get_messages():
-                            last_msg = session.conversation_history.get_messages()[-1]
-                            if last_msg.get("role") == "tool":
-                                logger.info("Getting follow-up response after tool execution")
-                                with start_llm_span(model, len(session.conversation_history.get_messages()), False) as followup_span:
-                                    followup_span.set_attribute("is_followup", True)
-                                    async for chunk in ollama.chat(
-                                        session.conversation_history.get_messages()
-                                    ):
-                                        if chunk["type"] == "text":
-                                            full_response += chunk["content"]
-                                            await manager.send_json(client_id, {
-                                                "type": "response_chunk",
-                                                "text": full_response
-                                            })
-                                    followup_span.set_attribute("response_length", len(full_response))
+                        last_msg = session.conversation_history.get_messages()[-1]
+                        if last_msg.get("role") == "tool":
+                            logger.info("Getting follow-up response after tool execution")
+                            with start_llm_span(model, len(session.conversation_history.get_messages()), False) as followup_span:
+                                followup_span.set_attribute("is_followup", True)
+                                async for chunk in ollama.chat(
+                                    session.conversation_history.get_messages()
+                                ):
+                                    if chunk["type"] == "text":
+                                        full_response += chunk["content"]
+                                        await manager.send_json(client_id, {
+                                            "type": "response_chunk",
+                                            "text": full_response
+                                        })
+                                followup_span.set_attribute("response_length", len(full_response))
                 
                 except Exception as llm_error:
                     error_msg = str(llm_error)
-                    logger.error("LLM error", error=error_msg, model=model)
+                    import os
+                    # In E2E Playwright runs we often intentionally run without a real LLM backend.
+                    # Keep logs useful but not alarming/noisy.
+                    if os.getenv("FELIX_TEST_MODE") == "1" or os.getenv("PLAYWRIGHT") == "1":
+                        logger.warning("LLM error", error=error_msg, model=model)
+                    else:
+                        logger.error("LLM error", error=error_msg, model=model)
                     
                     # Send user-friendly error
                     if "404" in error_msg or "not found" in error_msg.lower():
@@ -1775,7 +2533,11 @@ async def process_text_message(
                 
                 except Exception as llm_error:
                     error_msg = str(llm_error)
-                    logger.error("LLM error", error=error_msg, model=model)
+                    import os
+                    if os.getenv("FELIX_TEST_MODE") == "1" or os.getenv("PLAYWRIGHT") == "1":
+                        logger.warning("LLM error", error=error_msg, model=model)
+                    else:
+                        logger.error("LLM error", error=error_msg, model=model)
                     await manager.send_json(client_id, {
                         "type": "error",
                         "message": f"LLM error: {error_msg[:100]}"
@@ -1876,16 +2638,24 @@ async def websocket_endpoint(websocket: WebSocket):
     try:
         while True:
             # Receive message
-            message = await websocket.receive()
-            print(f"[DEBUG] Received message keys: {message.keys()}", flush=True)
+            # Starlette raises RuntimeError if receive() is called after a disconnect frame.
+            # Treat it as a normal disconnect to avoid noisy logs during tests.
+            try:
+                message = await websocket.receive()
+            except RuntimeError as e:
+                if 'Cannot call "receive" once a disconnect message has been received' in str(e):
+                    break
+                raise
+            if FELIX_DEBUG:
+                logger.debug("ws_message_received", keys=list(message.keys()), client_id=client_id)
             session = manager.get_session(client_id)
             
             if not session:
-                print(f"[DEBUG] No session for {client_id}", flush=True)
+                if FELIX_DEBUG:
+                    logger.debug("ws_no_session", client_id=client_id)
                 continue
             
             if "bytes" in message:
-                print(f"[DEBUG] Got bytes: {len(message['bytes'])}", flush=True)
                 # Binary audio data with TTS flag
                 # Format: [1 byte flag][audio data]
                 raw_bytes = message["bytes"]
@@ -1908,11 +2678,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 try:
                     data = json.loads(message["text"])
                     msg_type = data.get("type")
-                    print(f"[DEBUG] JSON message received: type={msg_type}", flush=True)
+                    if FELIX_DEBUG:
+                        logger.debug("ws_control_message", type=msg_type, client_id=client_id)
                     logger.info("control_message", type=msg_type, client_id=client_id)
                     
                     if msg_type == "start_listening":
-                        print("[DEBUG] START_LISTENING - setting state to LISTENING", flush=True)
                         session.set_state(SessionState.LISTENING)
                         session.audio_buffer.clear()
                         await manager.send_json(client_id, {
@@ -1988,18 +2758,24 @@ async def websocket_endpoint(websocket: WebSocket):
                                         val = m.get(key)
                                         if val:
                                             names.add(val)
-                                if model not in names:
+                                # Ollama model naming often includes a tag suffix (e.g. "llama3.2:latest").
+                                # Accept either exact match or base name match to avoid false fallbacks.
+                                model_base = model.split(":", 1)[0] if isinstance(model, str) else model
+                                available_bases = {n.split(":", 1)[0] for n in names if isinstance(n, str)}
+
+                                if model not in names and model_base not in available_bases:
                                     fallback_model = settings.ollama_model
                                     logger.warning(
                                         "ollama_model_missing_fallback",
                                         requested=model,
                                         fallback=fallback_model,
                                     )
+                                    requested_model = model
                                     model = fallback_model
                                     llm_client.model = fallback_model
                                     await manager.send_json(client_id, {
                                         "type": "settings_warning",
-                                        "message": f"Model '{model}' not found on Ollama. Switched to '{fallback_model}'."
+                                        "message": f"Model '{requested_model}' not found on Ollama. Switched to '{fallback_model}'."
                                     })
                             except Exception:
                                 logger.exception("ollama_model_check_failed", client_id=client_id)
@@ -2033,12 +2809,26 @@ async def websocket_endpoint(websocket: WebSocket):
                     
                     elif msg_type == "interrupt":
                         session.interrupt()
+                        # Unblock any Podcast Mode segment wait.
+                        try:
+                            ev = manager.podcast_playback_done_events.get(client_id)
+                            if ev:
+                                ev.set()
+                        except Exception:
+                            pass
                         await manager.send_json(client_id, {
                             "type": "state",
                             "state": "interrupted"
                         })
                     
                     elif msg_type == "playback_done":
+                        # Always unblock Podcast Mode segment wait.
+                        try:
+                            ev = manager.podcast_playback_done_events.get(client_id)
+                            if ev:
+                                ev.set()
+                        except Exception:
+                            pass
                         # Client finished playing audio, go back to listening
                         if session.state == SessionState.SPEAKING:
                             session.set_state(SessionState.LISTENING)
@@ -2046,6 +2836,84 @@ async def websocket_endpoint(websocket: WebSocket):
                                 "type": "state",
                                 "state": "listening"
                             })
+
+                    elif msg_type == "podcast_play":
+                        # WebSocket control message: resolve user via cookie when auth is enabled.
+                        # When auth is disabled, everything maps to the shared "default" bucket.
+                        if settings.enable_auth:
+                            auth_token = websocket.cookies.get("felix_session")
+                            username = get_auth_manager().validate_token(auth_token) if auth_token else None
+                            if not username:
+                                await manager.send_json(client_id, {"type": "podcast_status", "state": "error", "message": "Authentication required"})
+                                continue
+                        else:
+                            username = "default"
+                        svc = PodcastService()
+                        pb = svc.get_playback(username)
+                        if not pb.episode_id:
+                            await manager.send_json(client_id, {"type": "podcast_status", "state": "error", "message": "No episode queued"})
+                            continue
+
+                        svc.set_playing(username, True)
+                        if client_id not in manager.podcast_tasks or manager.podcast_tasks[client_id].done():
+                            manager.podcast_tasks[client_id] = asyncio.create_task(
+                                _podcast_playback_loop(
+                                    client_id=client_id,
+                                    username=username,
+                                    voice=voice,
+                                    voice_speed=voice_speed,
+                                )
+                            )
+                        await manager.send_json(client_id, {"type": "podcast_status", "state": "playing", "episodeId": pb.episode_id})
+
+                    elif msg_type == "podcast_pause":
+                        if settings.enable_auth:
+                            auth_token = websocket.cookies.get("felix_session")
+                            username = get_auth_manager().validate_token(auth_token) if auth_token else None
+                            if not username:
+                                await manager.send_json(client_id, {"type": "podcast_status", "state": "error", "message": "Authentication required"})
+                                continue
+                        else:
+                            username = "default"
+                        svc = PodcastService()
+                        svc.set_playing(username, False)
+                        await manager.send_json(client_id, {"type": "podcast_status", "state": "paused"})
+
+                    elif msg_type == "podcast_skip":
+                        if settings.enable_auth:
+                            auth_token = websocket.cookies.get("felix_session")
+                            username = get_auth_manager().validate_token(auth_token) if auth_token else None
+                            if not username:
+                                await manager.send_json(client_id, {"type": "podcast_status", "state": "error", "message": "Authentication required"})
+                                continue
+                        else:
+                            username = "default"
+                        svc = PodcastService()
+                        delta = data.get("delta", 1)
+                        if not isinstance(delta, int):
+                            delta = 1
+                        pb = svc.skip(username, delta=delta)
+                        # Nudge the loop forward by unblocking any segment wait.
+                        try:
+                            ev = manager.podcast_playback_done_events.get(client_id)
+                            if ev:
+                                ev.set()
+                        except Exception:
+                            pass
+                        await manager.send_json(client_id, {"type": "podcast_status", "state": "skipped", "segmentIndex": pb.segment_index})
+
+                    elif msg_type == "podcast_status_request":
+                        if settings.enable_auth:
+                            auth_token = websocket.cookies.get("felix_session")
+                            username = get_auth_manager().validate_token(auth_token) if auth_token else None
+                            if not username:
+                                await manager.send_json(client_id, {"type": "podcast_status", "state": "error", "message": "Authentication required"})
+                                continue
+                        else:
+                            username = "default"
+                        svc = PodcastService()
+                        pb = svc.get_playback(username)
+                        await manager.send_json(client_id, {"type": "podcast_status", "state": "snapshot", "playback": pb.to_dict()})
                     
                     elif msg_type == "test_audio":
                         # Test audio output with TTS sample
@@ -2109,7 +2977,8 @@ async def websocket_endpoint(websocket: WebSocket):
                                 
                                 tool = tool_registry.get_tool(command)
                                 if tool:
-                                    result = await tool["function"](**params)
+                                    # tool_registry returns a Tool object, not a dict
+                                    result = await tool.function(**params)
                                     
                                     # Send music state update back
                                     if isinstance(result, dict):
@@ -2133,6 +3002,8 @@ async def websocket_endpoint(websocket: WebSocket):
         manager.disconnect(client_id)
     except Exception as e:
         logger.error("WebSocket error", error=str(e), client_id=client_id)
+    finally:
+        # Ensure we always clean up, including when we break out of the loop.
         manager.disconnect(client_id)
 
 
