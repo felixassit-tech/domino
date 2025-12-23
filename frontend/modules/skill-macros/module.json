@@ -1,0 +1,8 @@
+{
+  "id": "plugin.skill_macros",
+  "title": "Skills",
+  "entry": "./index.js",
+  "description": "Record and replay safe tool macros.",
+  "defaultEnabled": true,
+  "flyout": true
+}

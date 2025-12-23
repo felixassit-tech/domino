@@ -18,24 +18,33 @@ const DEFAULT_SETTINGS = {
     model: 'llama3.2',
     
     // Backend
-    llmBackend: 'ollama',  // ollama, lmstudio, openai
+    llmBackend: 'ollama',  // ollama, lmstudio, openai, openrouter
     ollamaUrl: 'http://localhost:11434',
     lmstudioUrl: 'http://localhost:1234',
     openaiUrl: 'https://api.openai.com',
+    openrouterUrl: 'https://openrouter.ai/api/v1',
     openaiApiKey: '',
     
     // Behavior
     autoListen: true,
     showTimestamps: false,
+    showPromptFeedback: true,
     pushToTalkKey: 'Space',
+
+    // Status light overrides (null = auto/derived)
+    statusOverrideChat: null,
+    statusOverrideStt: null,
+    statusOverrideTts: null,
 };
 
 // Valid options for validation
 const VALID_OPTIONS = {
     theme: ['midnight', 'redroom', 'pink', 'babyblue', 'teal', 'emerald', 'sunset', 'cyberpunk', 'ocean', 'rose'],
     voice: ['amy', 'lessac', 'ryan'],
-    llmBackend: ['ollama', 'lmstudio', 'openai'],
+    llmBackend: ['ollama', 'lmstudio', 'openai', 'openrouter'],
 };
+
+const VALID_STATUS_OVERRIDE = [null, 'good', 'warn', 'bad', 'off'];
 
 const STORAGE_KEY = 'voiceAgentSettings';
 
@@ -149,10 +158,22 @@ function validateSettings(settings) {
     // Clamp numeric values
     validated.volume = Math.min(100, Math.max(0, Number(validated.volume) || DEFAULT_SETTINGS.volume));
     validated.voiceSpeed = Math.min(200, Math.max(50, Number(validated.voiceSpeed) || DEFAULT_SETTINGS.voiceSpeed));
+
+    // Status overrides
+    if (!VALID_STATUS_OVERRIDE.includes(validated.statusOverrideChat)) {
+        validated.statusOverrideChat = DEFAULT_SETTINGS.statusOverrideChat;
+    }
+    if (!VALID_STATUS_OVERRIDE.includes(validated.statusOverrideStt)) {
+        validated.statusOverrideStt = DEFAULT_SETTINGS.statusOverrideStt;
+    }
+    if (!VALID_STATUS_OVERRIDE.includes(validated.statusOverrideTts)) {
+        validated.statusOverrideTts = DEFAULT_SETTINGS.statusOverrideTts;
+    }
     
     // Ensure booleans
     validated.autoListen = Boolean(validated.autoListen);
     validated.showTimestamps = Boolean(validated.showTimestamps);
+    validated.showPromptFeedback = Boolean(validated.showPromptFeedback);
     validated.reducedMotion = Boolean(validated.reducedMotion);
     
     return validated;

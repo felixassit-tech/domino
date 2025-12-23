@@ -1,31 +1,87 @@
-"""
+"""server.tracing
+
 OpenTelemetry tracing setup for Voice Agent.
 
-Traces the full voice pipeline: STT → LLM → Tool Execution → TTS
+This module is intentionally **optional-dependency-safe**: the core app and tests
+should still import and run even when OpenTelemetry packages aren't installed.
 """
 
-from opentelemetry import trace
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk.resources import Resource
-from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
-from opentelemetry.trace import Status, StatusCode
+from __future__ import annotations
+
 from functools import wraps
 import structlog
-import os
+from typing import Any, Protocol
+
+
+class TracerLike(Protocol):
+    def start_as_current_span(self, *args: Any, **kwargs: Any) -> Any: ...
+    def start_span(self, *args: Any, **kwargs: Any) -> Any: ...
+
+try:
+    from opentelemetry import trace  # type: ignore
+    from opentelemetry.sdk.trace import TracerProvider  # type: ignore
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor  # type: ignore
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter  # type: ignore
+    from opentelemetry.sdk.resources import Resource  # type: ignore
+    from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor  # type: ignore
+    from opentelemetry.trace import Status, StatusCode  # type: ignore
+    _OTEL_AVAILABLE = True
+except Exception:  # pragma: no cover
+    _OTEL_AVAILABLE = False
+
+    class _NoopSpan:  # pragma: no cover
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            return False
+
+        def set_attribute(self, *args, **kwargs):
+            return None
+
+        def set_status(self, *args, **kwargs):
+            return None
+
+        def record_exception(self, *args, **kwargs):
+            return None
+
+    class _NoopTracer:  # pragma: no cover
+        def start_as_current_span(self, *args, **kwargs):
+            return _NoopSpan()
+
+        def start_span(self, *args, **kwargs):
+            return _NoopSpan()
+
+    class _NoopTraceModule:  # pragma: no cover
+        Tracer = _NoopTracer
+
+        def get_tracer(self, *args, **kwargs):
+            return _NoopTracer()
+
+        def set_tracer_provider(self, *args, **kwargs):
+            return None
+
+    trace = _NoopTraceModule()  # type: ignore
+
+    class Status:  # pragma: no cover
+        def __init__(self, *args, **kwargs):
+            pass
+
+    class StatusCode:  # pragma: no cover
+        OK = 0
+        ERROR = 1
 
 logger = structlog.get_logger(__name__)
 
 # Global tracer instance
-_tracer: trace.Tracer | None = None
+_tracer: TracerLike | None = None
 _tracing_enabled: bool = False
 
 
 def init_tracing(
     service_name: str = "voice-agent",
     otlp_endpoint: str = None
-) -> trace.Tracer:
+) -> TracerLike:
     """
     Initialize OpenTelemetry tracing.
     
@@ -41,6 +97,13 @@ def init_tracing(
     if _tracer is not None:
         return _tracer
     
+    # If OpenTelemetry isn't installed, we always run in no-op mode.
+    if not _OTEL_AVAILABLE:
+        logger.info("tracing_disabled", reason="opentelemetry_not_installed")
+        _tracing_enabled = False
+        _tracer = trace.get_tracer(__name__)
+        return _tracer
+
     # Check if tracing is enabled via environment or config
     from .config import settings
     _tracing_enabled = settings.otel_enabled
@@ -83,7 +146,7 @@ def init_tracing(
     return _tracer
 
 
-def get_tracer() -> trace.Tracer:
+def get_tracer() -> TracerLike:
     """Get the global tracer instance, initializing if needed."""
     global _tracer
     if _tracer is None:

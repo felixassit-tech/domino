@@ -1,0 +1,14 @@
+Sim AI and n8n are both open-source workflow automation platforms, but Sim AI is specifically designed for AI agents and uses a conversational AI copilot, while n8n is a more general-purpose automation tool that requires manual workflow building. Sim AI offers a lower barrier to entry for AI tasks, whereas n8n provides more granular control for traditional, complex data integration and business logic.
+
+Core Differences: Sim AI vs. n8n
+Feature 	Sim AI	n8n
+Primary Focus	Building AI agents and AI-centric workflows	General workflow automation and deep data integration
+Workflow Building	Uses an AI Copilot to generate entire workflows from a single plain English prompt.	Requires manual building by dragging and dropping nodes and connecting them.
+
+Target User	Beginners and non-developers who want to build sophisticated AI workflows quickly.	Developers and technical users who need granular control over logic and data.
+Integrations	Growing ecosystem of over 80 built-in integrations, focused on AI use cases.	More extensive, long-standing library of pre-built integrations.
+Deployment	Simplified deployment, often using Docker Compose with dependencies handled automatically.	More complex deployment, potentially requiring manual setup of databases and environment variables.
+
+Pricing/License	Open-source under Apache 2.0 license (free self-hosting), offering cost visibility and no per-operation fees.	Fair-use license with potential commercial restrictions; cost can accumulate based on the per-operation model in their cloud version.
+
+Visibility	Detailed logs, token usage, API costs, and full error traceback for every workflow run.	Offers more basic logs, with less detail on cost breakdowns or full traceback.

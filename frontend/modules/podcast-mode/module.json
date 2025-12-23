@@ -1,0 +1,8 @@
+{
+  "id": "plugin.podcast_mode",
+  "title": "Podcast",
+  "entry": "./index.js",
+  "description": "Queue-based longform playback (chapters + barge-in).",
+  "defaultEnabled": true,
+  "flyout": true
+}

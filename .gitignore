@@ -1,3 +1,4 @@
+.felix.pid
 # Python
 __pycache__/
 *.py[cod]
@@ -49,3 +50,10 @@ Thumbs.db
 .coverage
 htmlcov/
 .pytest_cache/
+node_modules/
+test-results/
+playwright-report/
+data/
+
+# Secrets
+apis.txt
