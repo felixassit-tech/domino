@@ -858,14 +858,24 @@ export function updateMusicState(state) {
     if (!state) return;
     
     const wasPlaying = isPlaying;
-    isPlaying = state.state === 'play';
+    // Server sends MPD state as "play" | "pause" | "stop".
+    // Older paths/tools may send booleans instead.
+    if (typeof state.state === 'string') {
+        isPlaying = state.state === 'play';
+    } else if (typeof state.is_playing === 'boolean') {
+        isPlaying = state.is_playing;
+    }
     
     // Update track info
-    if (state.title || state.file) {
-        currentTrack.title = state.title || extractFilename(state.file) || 'Unknown Track';
-        currentTrack.artist = state.artist || '—';
-        currentTrack.elapsed = state.elapsed || 0;
-        currentTrack.duration = state.duration || 0;
+    const trackTitle = state.title ?? state.current_track ?? null;
+    const trackArtist = state.artist ?? null;
+    const trackFile = state.file ?? null;
+
+    if (trackTitle || trackFile || trackArtist) {
+        currentTrack.title = trackTitle || extractFilename(trackFile) || 'Unknown Track';
+        currentTrack.artist = trackArtist || '—';
+        currentTrack.elapsed = state.elapsed ?? 0;
+        currentTrack.duration = state.duration ?? 0;
     }
     
     // Update volume (unless ducked)
@@ -878,7 +888,8 @@ export function updateMusicState(state) {
     updatePlayerUI();
     
     // Show/hide player based on state
-    if (isPlaying || state.state === 'pause') {
+    const isPauseState = state.state === 'pause' || state.is_paused === true;
+    if (isPlaying || isPauseState) {
         showPlayer();
     }
     

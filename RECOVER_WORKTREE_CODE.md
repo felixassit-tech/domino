@@ -1,4 +1,6 @@
 # Recover Code from Worktrees
+> **Auth note (Dec 2025):** Felix’s preferred auth is **cookie-session** based; do not reintroduce WebSocket `?token=` flows.
+> This doc contains historical recovery notes from the token era.
 
 ## Context
 Cursor created multiple worktrees under `/home/stacy/.cursor/worktrees/felix/` instead of working in the main directory `/home/stacy/felix/felix`. Important code changes may be in these worktrees.

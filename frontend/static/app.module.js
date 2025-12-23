@@ -1396,16 +1396,9 @@ class VoiceAgentApp {
         this.updateSubsystemDerivedStatus({ chat: 'warn' });
         
         try {
-            // Get auth token from localStorage if available
-            const authToken = localStorage.getItem('felixAuthToken');
-            
-            // Add token to WebSocket URL as query parameter
-            const url = new URL(this.wsUrl);
-            if (authToken) {
-                url.searchParams.append('token', authToken);
-            }
-            
-            this.ws = new WebSocket(url.toString());
+            // Cookie-session auth is the normal mode in Felix.
+            // Avoid overriding it with legacy token query params.
+            this.ws = new WebSocket(this.wsUrl);
             this.ws.binaryType = 'arraybuffer';  // Ensure binary data is sent/received as ArrayBuffer
             
             this.ws.onopen = () => {

@@ -1,6 +1,9 @@
 # Replace Felix Auth System with Cookie-Based Auth (OpenWebUI Style)
 
 ## Goal
+> **Historical note (Dec 2025):** Felix is now primarily **cookie-session** based (cookie `felix_session`).
+> Token-based flows were painful and are no longer the recommended path; treat this document as migration/history.
+
 Replace the current token-based authentication with a seamless cookie-based system like OpenWebUI uses. No more manual token copying - just login once and you're done.
 
 ## Current Problems

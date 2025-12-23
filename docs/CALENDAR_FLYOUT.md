@@ -97,5 +97,6 @@ These endpoints are served by `server/main.py`:
 
 Auth:
 
-- With auth enabled: uses `Authorization: Bearer <token>`.
+- With auth enabled: browser login sets cookie `felix_session` (preferred).
+	- Headers like `Authorization: Bearer <token>` / `X-Admin-Token` are legacy/admin fallbacks used mainly by tests/scripts.
 - With auth disabled: uses shared `default`.

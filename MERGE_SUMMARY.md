@@ -1,6 +1,9 @@
 MERGE SUMMARY: AMD -> NVIDIA consolidation
 =========================================
 
+> **Auth note (Dec 2025):** Felix’s normal auth flow is **cookie-session** based (cookie `felix_session`).
+> References to Bearer/session tokens in this merge summary describe legacy/fallback behavior and tests, not the preferred UX.
+
 Summary of updates made in 'copilot-dev' branch merging AMD commit 9707dad into NVIDIA-based repository:
 
 - Admin UI & backend:

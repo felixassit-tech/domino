@@ -1,6 +1,9 @@
 PR: Merge AMD commit 9707dad into NVIDIA-based server (copilot-dev)
 =================================================================
 
+> **Auth note (Dec 2025):** Felix is now primarily **cookie-session** based (cookie `felix_session`).
+> Any mentions of Bearer/session tokens below are legacy/fallback behavior and test harness details.
+
 Summary
 -------
 This PR merges select features from the AMD commit `9707dad` into the NVIDIA server branch `copilot-dev`. The merge was performed with attention to GPU-agnostic behavior, testing, and minimal disruption to NVIDIA-specific deployment.
