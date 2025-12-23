@@ -33,8 +33,8 @@ A production-ready, fully local voice assistant with real-time conversation, bar
 │  ┌─────┐    ┌─────────┐   ┌─────────┐      ┌──────────┐          │         │
 │  │ VAD │    │   STT   │   │   LLM   │      │   TTS    │          │         │
 │  │     │    │         │   │         │      │          │          │         │
-│  │Silero│   │Whisper  │   │ Ollama  │      │Edge-TTS/ │          │         │
-│  │     │    │(MI50 GPU)│   │+ Tools │      │Orpheus   │          │         │
+│  │Silero│   │Whisper  │   │ Ollama  │      │ Piper    │          │         │
+│  │     │    │(MI50 GPU)│   │+ Tools │      │ (local)  │          │         │
 │  └──┬──┘    └────┬────┘   └────┬────┘      └────┬─────┘          │         │
 │     │            │             │                 │                │         │
 │     │    ┌───────┴─────────────┴─────────────────┴───────┐       │         │
@@ -68,7 +68,7 @@ A production-ready, fully local voice assistant with real-time conversation, bar
 | **Server** | FastAPI + WebSockets | Async-native, fast, great for streaming |
 | **STT** | faster-whisper | Best local STT, GPU-accelerated on MI50 |
 | **LLM** | Ollama (mistral/llama) | Local, tool support, streaming |
-| **TTS** | Edge-TTS (primary) + Orpheus (optional) | Edge-TTS is fast & free; Orpheus for quality when GPU-warmed |
+| **TTS** | Piper (local) | Fully local WAV output, multi-voice, per-user preferences; "preview" and "speak" HTTP endpoints |
 | **VAD** | Silero VAD | Lightweight, accurate, no cloud |
 | **Frontend** | Vanilla JS + Web Audio API | No build step, hackable, works everywhere |
 | **Audio Format** | 16kHz PCM16 | Universal, low latency |
@@ -77,7 +77,7 @@ A production-ready, fully local voice assistant with real-time conversation, bar
 
 - **AMD MI50 #1**: faster-whisper STT (ROCm/HIP)
 - **AMD MI50 #2**: Ollama LLM inference
-- **AMD RX 6600**: Display + optional TTS if Orpheus is GPU-enabled
+- **AMD RX 6600**: Display
 - **32 CPU cores**: Audio processing, WebSocket handling
 
 ---
@@ -146,8 +146,7 @@ voice-agent/
 │   │
 │   ├── tts/
 │   │   ├── __init__.py
-│   │   ├── edge_tts.py      # Edge TTS integration
-│   │   └── orpheus.py       # Orpheus TTS (optional)
+│   │   └── piper_tts.py     # Piper local TTS
 │   │
 │   └── tools/
 │       ├── __init__.py
@@ -196,9 +195,13 @@ voice-agent/
 - [x] Tool/function calling
 
 ### Phase 4: Output ✅
-- [x] TTS integration (Edge-TTS)
+- [x] TTS integration (Piper local)
 - [x] Streaming audio output
-- [ ] Orpheus fallback (optional)
+
+See also:
+- `docs/TTS.md` for voice selection, per-user settings, and `/api/tts/*` endpoints.
+
+> Note: The current implementation uses **Piper** for local TTS. See `docs/API.md` for `/api/voices` and `/api/tts/*` endpoints and per-user TTS settings.
 
 ### Phase 5: Barge-In ✅
 - [x] State machine implementation
@@ -313,11 +316,12 @@ WHISPER_MODEL=large-v3        # STT model (tiny, base, small, medium, large-v3)
 WHISPER_DEVICE=cuda:0         # GPU for STT (MI50 #1)
 OLLAMA_MODEL=mistral:7b-instruct
 OLLAMA_URL=http://localhost:11434
-TTS_ENGINE=edge               # edge or orpheus
-TTS_VOICE=en-US-AriaNeural    # Edge TTS voice
-ORPHEUS_URL=http://localhost:5005
+TTS_ENGINE=piper              # Piper local
+TTS_VOICE=amy                 # voice id (see GET /api/voices)
 SERVER_HOST=0.0.0.0
 SERVER_PORT=8000
+
+# For TTS API + per-user settings endpoints, see docs/TTS.md
 ```
 
 ---

@@ -1,6 +1,6 @@
 # Voice Agent API Reference
 
-This document describes the WebSocket API for communicating with the Voice Agent server.
+This document describes the WebSocket API and selected HTTP endpoints for communicating with the Voice Agent server.
 
 ## Connection
 
@@ -93,8 +93,8 @@ Update session settings.
 ```json
 {
     "type": "settings",
-    "theme": "midnight",
-    "voice_speed": 100,
+    "voice": "amy",
+    "voiceSpeed": 1.0,
     "volume": 80
 }
 ```
@@ -102,8 +102,13 @@ Update session settings.
 | Field | Type | Range | Description |
 |-------|------|-------|-------------|
 | `theme` | string | Theme name | UI theme (server stores but doesn't use) |
-| `voice_speed` | integer | 50-200 | TTS speed (50=0.5x, 100=1.0x, 200=2.0x) |
+| `voice` | string | voice id | TTS voice id (see `GET /api/voices`) |
+| `voiceSpeed` | number | 0.5-2.0 | TTS speed multiplier (server persists per-user) |
 | `volume` | integer | 0-100 | Playback volume (client-side only) |
+
+Notes:
+- The browser UI uses a slider in the range **50–200** and converts it to a multiplier by dividing by 100.
+- When multi-user auth is enabled, several settings (including TTS preferences) are persisted per-user.
 
 ### `clear_conversation`
 
@@ -335,6 +340,141 @@ INTERRUPTED → LISTENING  (immediate)
 | Sample Rate | 22050 Hz |
 | Channels | Mono (1) |
 | Encoding | Base64 in JSON message |
+
+---
+
+## HTTP API (selected endpoints)
+
+The UI also uses a small set of REST endpoints for per-user persistence and "provider-like" TTS controls.
+
+### Auth and cookies
+
+When `settings.enable_auth` is true, endpoints under `/api/tts/*` require a valid session cookie (`felix_session`).
+
+If auth is disabled, the server may fall back to a shared/default bucket or `client_id` cookie depending on the endpoint.
+
+### `GET /api/voices`
+
+Returns the available TTS voices (a subset is shipped by default).
+
+Response:
+
+```json
+{
+    "voices": [
+        {
+            "id": "amy",
+            "name": "Amy",
+            "description": "American English female, natural and clear",
+            "gender": "female",
+            "language": "en-US",
+            "quality": "medium"
+        }
+    ]
+}
+```
+
+### `GET /api/tts/settings`
+
+Returns the current user's persisted TTS preferences.
+
+Response:
+
+```json
+{
+    "tts": {
+        "engine": "piper",
+        "voice": "amy",
+        "speed": 1.0
+    }
+}
+```
+
+### `PUT /api/tts/settings`
+
+Updates the current user's TTS preferences.
+
+Request body:
+
+```json
+{
+    "engine": "piper",
+    "voice": "amy",
+    "speed": 1.25
+}
+```
+
+Notes:
+- `speed` is clamped to **0.5–2.0**.
+- `voice` is validated against the IDs from `GET /api/voices`.
+
+Response:
+
+```json
+{
+    "ok": true,
+    "tts": {
+        "engine": "piper",
+        "voice": "amy",
+        "speed": 1.25
+    }
+}
+```
+
+### `POST /api/tts/preview`
+
+Synthesizes a short preview clip (WAV) using either the saved settings or overrides.
+
+Request body:
+
+```json
+{
+    "text": "Hi! I'm Felix. This is a voice preview.",
+    "voice": "amy",
+    "speed": 1.0
+}
+```
+
+Response:
+- `200 OK` with `Content-Type: audio/wav`
+
+### `POST /api/tts/speak`
+
+Synthesizes speech (WAV) using either the saved settings or overrides.
+
+Request body:
+
+```json
+{
+    "text": "Hello there.",
+    "voice": "amy",
+    "speed": 1.0
+}
+```
+
+Response:
+- `200 OK` with `Content-Type: audio/wav`
+- Returned as a streaming response (today this is typically one WAV chunk; the API is shaped for future low-latency streaming).
+
+---
+
+## UI behavior: Audio flyout
+
+The browser UI exposes TTS controls under the **Audio** flyout:
+
+- **Voice dropdown**
+    - Populated from `GET /api/voices` when available.
+    - Shows metadata like language/gender/quality when provided.
+- **Voice Speed slider**
+    - UI range: **50–200**
+    - Effective multiplier: divide by 100 (e.g. 125 → 1.25×).
+- **Preview Voice**
+    - Calls `POST /api/tts/preview` and plays the returned WAV.
+- **Reset**
+    - Resets voice to `amy` and speed to `1.0` (best effort, persists via `PUT /api/tts/settings`).
+
+When auth is enabled and the user isn't logged in, `/api/tts/*` endpoints will return `401`.
+The UI will fall back to local defaults in that case.
 
 ---
 

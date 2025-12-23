@@ -116,6 +116,14 @@ class VoiceAgentApp {
         // Load settings first
         loadSettings();
 
+        // Ensure the browser has a stable session id for persisted history/settings.
+        // Best-effort: older servers or some harnesses might not implement this.
+        try {
+            await fetch('/api/session', { method: 'POST', credentials: 'include' });
+        } catch {
+            // Ignore: app still works without persisted history.
+        }
+
         // Expose a small global API for plugins as early as possible.
         this._exposeGlobalApi();
         
@@ -3356,6 +3364,7 @@ class VoiceAgentApp {
                             <span class="setting-value" id="flyoutVoiceSpeedValue">1.0x</span>
                         </label>
                         <input type="range" id="flyoutVoiceSpeedSlider" min="50" max="200" value="100" class="slider">
+                        <div class="setting-hint" id="flyoutVoiceSpeedStops">0.5× · 0.75× · 1.0× · 1.25× · 1.5× · 2.0×</div>
                     </div>
 
                     <button class="btn btn-secondary test-audio-btn" id="flyoutTestAudioBtn">🔊 Test Audio</button>
@@ -3370,6 +3379,12 @@ class VoiceAgentApp {
                             <option value="lessac">Lessac (Female, Expressive)</option>
                             <option value="ryan">Ryan (Male, High Quality)</option>
                         </select>
+                        <p class="setting-hint" id="flyoutVoiceHint">Voice list is loading…</p>
+                    </div>
+
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <button class="btn btn-secondary" id="flyoutPreviewVoiceBtn">Preview Voice</button>
+                        <button class="btn btn-secondary" id="flyoutResetVoiceBtn">Reset</button>
                     </div>
 
                     <div class="setting">
@@ -3434,6 +3449,9 @@ class VoiceAgentApp {
         this.elements.flyoutVoiceSpeedValue = document.getElementById('flyoutVoiceSpeedValue');
         this.elements.flyoutVoiceSelect = document.getElementById('flyoutVoiceSelect');
         this.elements.flyoutTestAudioBtn = document.getElementById('flyoutTestAudioBtn');
+        this.elements.flyoutPreviewVoiceBtn = document.getElementById('flyoutPreviewVoiceBtn');
+    this.elements.flyoutResetVoiceBtn = document.getElementById('flyoutResetVoiceBtn');
+        this.elements.flyoutVoiceHint = document.getElementById('flyoutVoiceHint');
         this.elements.flyoutVoiceCloningToggle = document.getElementById('flyoutVoiceCloningToggle');
         this.elements.flyoutCloneReference = document.getElementById('flyoutCloneReference');
         this.elements.flyoutEmotionSelect = document.getElementById('flyoutEmotionSelect');
@@ -3444,6 +3462,8 @@ class VoiceAgentApp {
 
         // Wire listeners
         this.elements.flyoutTestAudioBtn?.addEventListener('click', () => this.testAudio());
+    this.elements.flyoutPreviewVoiceBtn?.addEventListener('click', () => this.previewVoice());
+    this.elements.flyoutResetVoiceBtn?.addEventListener('click', () => this.resetTtsToDefaults());
 
         this.elements.flyoutVolumeSlider?.addEventListener('input', (e) => {
             const value = e.target.value;
@@ -3462,14 +3482,174 @@ class VoiceAgentApp {
         });
 
         // Persist on change (same as settings modal concept, but immediate)
-        this.elements.flyoutVoiceSelect?.addEventListener('change', () => this.handleSaveSettings());
+        // Voice persists via server-backed /api/tts/settings to keep per-user settings consistent.
+        this.elements.flyoutVoiceSelect?.addEventListener('change', async () => {
+            await this.persistTtsSettingsFromUI();
+            this.handleSaveSettings();
+        });
         this.elements.flyoutVolumeSlider?.addEventListener('change', () => this.handleSaveSettings());
-        this.elements.flyoutVoiceSpeedSlider?.addEventListener('change', () => this.handleSaveSettings());
+        this.elements.flyoutVoiceSpeedSlider?.addEventListener('change', async () => {
+            await this.persistTtsSettingsFromUI();
+            this.handleSaveSettings();
+        });
 
     this.elements.flyoutBargeInEnabled?.addEventListener('change', () => this.handleSaveSettings());
     this.elements.flyoutWakeWordEnabled?.addEventListener('change', () => this.handleSaveSettings());
     this.elements.flyoutWakeWord?.addEventListener('change', () => this.handleSaveSettings());
 
+        this.refreshAudioFlyoutUIFromSettings();
+
+        // Load per-user TTS settings and available voices from server (auth-gated).
+        // If auth is off or the server doesn't support it, we keep local defaults.
+        this.loadTtsSettingsAndVoices().catch(() => {});
+    }
+
+    async fetchJsonOrThrow(url, options = {}) {
+        const resp = await fetch(url, { credentials: 'include', ...options });
+        if (!resp.ok) {
+            const err = new Error(`Request failed: ${resp.status}`);
+            err.status = resp.status;
+            throw err;
+        }
+        return resp.json();
+    }
+
+    async loadTtsSettingsAndVoices() {
+        // 1) voice catalog
+        try {
+            const voicesResp = await this.fetchJsonOrThrow('/api/voices');
+            const voices = Array.isArray(voicesResp.voices) ? voicesResp.voices : [];
+            if (voices.length && this.elements.flyoutVoiceSelect) {
+                this.elements.flyoutVoiceSelect.innerHTML = '';
+                for (const v of voices) {
+                    const opt = document.createElement('option');
+                    opt.value = v.id;
+                    const parts = [];
+                    if (v.name) parts.push(v.name);
+                    else parts.push(v.id);
+                    const meta = [v.language, v.gender, v.quality].filter(Boolean).join(' · ');
+                    if (meta) parts.push(`(${meta})`);
+                    opt.textContent = parts.join(' ');
+                    this.elements.flyoutVoiceSelect.appendChild(opt);
+                }
+                if (this.elements.flyoutVoiceHint) this.elements.flyoutVoiceHint.textContent = '';
+            }
+        } catch (e) {
+            // /api/voices is optional (older servers). Leave static list.
+            if (this.elements.flyoutVoiceHint) this.elements.flyoutVoiceHint.textContent = '';
+        }
+
+        // 2) per-user TTS settings
+        try {
+            const ttsResp = await this.fetchJsonOrThrow('/api/tts/settings');
+            const tts = ttsResp.tts || {};
+            const settings = getAllSettings();
+
+            // Local UI uses voiceSpeed as 50..200; server uses multiplier 0.5..2.0
+            const serverVoiceSpeed = typeof tts.speed === 'number' ? tts.speed : null;
+            const voiceSpeedUi = serverVoiceSpeed ? Math.round(serverVoiceSpeed * 100) : null;
+
+            const merged = {
+                ...settings,
+                voice: tts.voice || settings.voice,
+                voiceSpeed: voiceSpeedUi || settings.voiceSpeed,
+            };
+            saveSettings(merged);
+            this.refreshAudioFlyoutUIFromSettings();
+        } catch (e) {
+            // Auth-enabled servers will 401 until login; fall back silently.
+            if (e?.status === 401) {
+                // Keep it quiet; UI elsewhere already indicates auth-required for some features.
+                return;
+            }
+        }
+    }
+
+    async persistTtsSettingsFromUI() {
+        // Persist voice/speed via REST so it survives refresh and is shared across devices.
+        const voiceEl = this.elements.voiceSelect || this.elements.flyoutVoiceSelect;
+        const voiceSpeedEl = this.elements.voiceSpeedSlider || this.elements.flyoutVoiceSpeedSlider;
+
+        const voice = voiceEl?.value;
+        const voiceSpeed = voiceSpeedEl ? parseInt(voiceSpeedEl.value, 10) : null;
+        const speed = Number.isFinite(voiceSpeed) ? Math.max(0.5, Math.min(2.0, voiceSpeed / 100)) : null;
+
+        try {
+            await fetch('/api/tts/settings', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ voice, speed }),
+            });
+        } catch {
+            // Ignore failures (e.g., not logged in / older server).
+        }
+    }
+
+    async previewVoice() {
+        const voiceEl = this.elements.voiceSelect || this.elements.flyoutVoiceSelect;
+        const voiceSpeedEl = this.elements.voiceSpeedSlider || this.elements.flyoutVoiceSpeedSlider;
+
+        const voice = voiceEl?.value;
+        const voiceSpeed = voiceSpeedEl ? parseInt(voiceSpeedEl.value, 10) : 100;
+        const speed = Math.max(0.5, Math.min(2.0, voiceSpeed / 100));
+
+        try {
+            if (this.elements.flyoutPreviewVoiceBtn) {
+                this.elements.flyoutPreviewVoiceBtn.disabled = true;
+                this.elements.flyoutPreviewVoiceBtn.textContent = 'Generating…';
+            }
+            const resp = await fetch('/api/tts/preview', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({
+                    text: "Hi! I'm Felix. This is a voice preview.",
+                    voice,
+                    speed,
+                }),
+            });
+
+            if (resp.status === 401) {
+                showError('Voice preview requires login');
+                return;
+            }
+            if (!resp.ok) {
+                throw new Error(`Preview failed: ${resp.status}`);
+            }
+
+            const wav = await resp.arrayBuffer();
+            // Let the existing audio pipeline play it.
+            this.audioHandler.playAudio(wav);
+        } catch (e) {
+            console.error('tts_preview_failed', e);
+            showError('Voice preview failed');
+        } finally {
+            if (this.elements.flyoutPreviewVoiceBtn) {
+                this.elements.flyoutPreviewVoiceBtn.disabled = false;
+                this.elements.flyoutPreviewVoiceBtn.textContent = 'Preview Voice';
+            }
+        }
+    }
+
+    async resetTtsToDefaults() {
+        // Reset server-backed TTS settings (best effort), then refresh local UI.
+        try {
+            await fetch('/api/tts/settings', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({
+                    voice: 'amy',
+                    speed: 1.0,
+                }),
+            });
+        } catch {
+            // Ignore failures (e.g., not logged in / older server).
+        }
+
+        const settings = getAllSettings();
+        saveSettings({ ...settings, voice: 'amy', voiceSpeed: 100 });
         this.refreshAudioFlyoutUIFromSettings();
     }
 

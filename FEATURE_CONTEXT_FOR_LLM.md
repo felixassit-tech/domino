@@ -71,7 +71,7 @@ config_keys:
 ### AUDIO_PIPELINE
 ```yaml
 file: "server/main.py"
-function: "process_audio_pipeline(client_id, audio_data, session, voice, model, tts_playing, voice_speed)"
+function: "process_audio_pipeline(client_id, audio_data, session, voice, model, tts_playing, voice_speed)"  # voice_speed is a multiplier (0.5–2.0)
 flow:
   1. "VAD processing (line 712-714)"
   2. "Speech end detection (line 719)"
@@ -502,7 +502,7 @@ packages:
   - "fastapi, uvicorn, websockets"
   - "faster-whisper, ctranslate2"
   - "torch, onnxruntime (for VAD)"
-  - "edge-tts, aiofiles"
+  - "piper (local TTS)"
   - "httpx, aiohttp"
   - "pydantic, structlog"
   - "psutil, python-mpd2"

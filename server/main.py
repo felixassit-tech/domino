@@ -23,6 +23,7 @@ from collections import deque
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from fastapi.responses import RedirectResponse
+from fastapi.responses import StreamingResponse
 import httpx
 import structlog
 
@@ -370,6 +371,34 @@ async def api_history(request: Request):
     if not isinstance(messages, list):
         messages = []
     return {"messages": messages}
+
+
+@app.post("/api/session")
+async def api_session_bootstrap(response: Response, request: Request):
+    """Ensure the browser has a stable session id cookie.
+
+    When auth is disabled, the frontend still needs a stable identifier so
+    `/api/history` can load/save the correct `data/users/<id>/history.json`.
+
+    Returns: {"client_id": "..."}
+    """
+
+    client_id = request.cookies.get("felix_session") or request.cookies.get("client_id")
+    if not client_id:
+        client_id = str(uuid.uuid4())[:8]
+
+    # We set `client_id` as the lightweight session key used by history/settings.
+    # (felix_session is reserved for the auth flow when enabled.)
+    response.set_cookie(
+        key="client_id",
+        value=client_id,
+        httponly=False,
+        samesite="lax",
+        secure=False,
+        path="/",
+        max_age=60 * 60 * 24 * 30,
+    )
+    return {"client_id": client_id}
 
 
 @app.post("/api/history/new")
@@ -801,6 +830,185 @@ async def api_save_user_settings(
 async def get_voices():
     """Get available TTS voices."""
     return {"voices": list_voices()}
+
+
+def _tts_owner_id(request: Request, settings_obj: Settings) -> str:
+    """Resolve the persistence key for TTS settings.
+
+    - When auth is enabled: use the authenticated username.
+    - When auth is disabled: fall back to client_id/felix_session cookie.
+    """
+
+    username = get_current_user_from_cookie(request, settings_obj)
+    if username:
+        return username
+    cookie_id = request.cookies.get("client_id") or request.cookies.get("felix_session")
+    return cookie_id or "default"
+
+
+def _load_tts_settings(owner_id: str) -> dict:
+    data = load_local_settings(owner_id) or {}
+    tts = data.get("tts") if isinstance(data, dict) else None
+    return tts if isinstance(tts, dict) else {}
+
+
+def _save_tts_settings(owner_id: str, tts_settings: dict) -> None:
+    data = load_local_settings(owner_id) or {}
+    if not isinstance(data, dict):
+        data = {}
+    data["tts"] = tts_settings
+    save_local_settings(owner_id, data)
+
+
+@app.get("/api/tts/settings")
+async def api_get_tts_settings(request: Request, settings_obj: Settings = Depends(get_settings)):
+    """Get current user's TTS settings."""
+
+    # Require auth when enabled.
+    require_auth_cookie(request, settings_obj)
+
+    owner_id = _tts_owner_id(request, settings_obj)
+    saved = _load_tts_settings(owner_id)
+
+    voice = saved.get("voice") or settings_obj.tts_voice
+    speed = float(saved.get("speed", 1.0))
+    speed = max(0.5, min(2.0, speed))
+
+    return {
+        "tts": {
+            "engine": saved.get("engine") or settings_obj.tts_engine,
+            "voice": voice,
+            "speed": speed,
+        }
+    }
+
+
+class TtsSettingsPayload(BaseModel):
+    engine: Optional[str] = None
+    voice: Optional[str] = None
+    speed: Optional[float] = None
+
+
+@app.put("/api/tts/settings")
+async def api_put_tts_settings(
+    payload: TtsSettingsPayload,
+    request: Request,
+    settings_obj: Settings = Depends(get_settings),
+):
+    """Update current user's TTS settings."""
+
+    require_auth_cookie(request, settings_obj)
+    owner_id = _tts_owner_id(request, settings_obj)
+
+    current = _load_tts_settings(owner_id)
+    merged = dict(current)
+
+    if payload.engine is not None:
+        merged["engine"] = payload.engine
+
+    if payload.voice is not None:
+        available = {v.get("id") for v in list_voices()}
+        if payload.voice not in available:
+            raise HTTPException(status_code=400, detail=f"Unknown voice '{payload.voice}'")
+        merged["voice"] = payload.voice
+
+    if payload.speed is not None:
+        merged["speed"] = max(0.5, min(2.0, float(payload.speed)))
+
+    _save_tts_settings(owner_id, merged)
+    return {"ok": True, "tts": merged}
+
+
+class TtsPreviewPayload(BaseModel):
+    text: Optional[str] = None
+    voice: Optional[str] = None
+    speed: Optional[float] = None
+
+
+@app.post("/api/tts/preview")
+async def api_tts_preview(
+    payload: TtsPreviewPayload,
+    request: Request,
+    settings_obj: Settings = Depends(get_settings),
+):
+    """Synthesize a short preview clip for the current user's settings.
+
+    Returns WAV audio bytes.
+    """
+
+    require_auth_cookie(request, settings_obj)
+    owner_id = _tts_owner_id(request, settings_obj)
+    saved = _load_tts_settings(owner_id)
+
+    text = (payload.text or "Hi! This is Felix. How can I help?").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="text is required")
+
+    voice = payload.voice or saved.get("voice") or settings_obj.tts_voice
+    speed = payload.speed if payload.speed is not None else saved.get("speed", 1.0)
+    speed = max(0.5, min(2.0, float(speed)))
+
+    try:
+        tts = get_tts(voice)
+        tts.speaking_rate = speed
+        audio = await tts.synthesize(text)
+    except Exception as e:
+        logger.exception("tts_preview_failed", error=str(e))
+        raise HTTPException(status_code=500, detail="TTS preview failed")
+
+    if not audio:
+        raise HTTPException(status_code=500, detail="TTS produced no audio")
+
+    return StreamingResponse(iter([audio]), media_type="audio/wav")
+
+
+class TtsSpeakPayload(BaseModel):
+    text: str
+    voice: Optional[str] = None
+    speed: Optional[float] = None
+
+
+@app.post("/api/tts/speak")
+async def api_tts_speak(
+    payload: TtsSpeakPayload,
+    request: Request,
+    settings_obj: Settings = Depends(get_settings),
+):
+    """Provider-like TTS endpoint.
+
+    - Uses per-user persisted settings as defaults
+    - Returns audio as a StreamingResponse (WAV)
+
+    Notes:
+    - Piper currently generates a full WAV, then we stream it as one chunk.
+      This keeps latency low for short phrases and is browser-friendly.
+    """
+
+    require_auth_cookie(request, settings_obj)
+    owner_id = _tts_owner_id(request, settings_obj)
+    saved = _load_tts_settings(owner_id)
+
+    text = (payload.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="text is required")
+
+    voice = payload.voice or saved.get("voice") or settings_obj.tts_voice
+    speed = payload.speed if payload.speed is not None else saved.get("speed", 1.0)
+    speed = max(0.5, min(2.0, float(speed)))
+
+    async def _wav_stream():
+        try:
+            tts = get_tts(voice)
+            tts.speaking_rate = speed
+            async for chunk in tts.synthesize_streaming(text):
+                if chunk:
+                    yield chunk
+        except Exception as e:
+            logger.exception("tts_speak_failed", error=str(e))
+            # Best-effort: surface as an empty stream (client will treat as failed)
+            return
+
+    return StreamingResponse(_wav_stream(), media_type="audio/wav")
 
 
 @app.get("/api/models")
@@ -2599,7 +2807,9 @@ async def process_text_message(
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     """WebSocket endpoint for real-time audio communication."""
-    client_id = str(uuid.uuid4())[:8]
+    client_id = websocket.cookies.get("felix_session") or websocket.cookies.get("client_id")
+    if not client_id:
+        client_id = str(uuid.uuid4())[:8]
     
     await manager.connect(websocket, client_id)
     
@@ -2611,9 +2821,20 @@ async def websocket_endpoint(websocket: WebSocket):
     llm_url = None
     llm_api_key = None
 
-    # Restore locally persisted settings for this client (if any)
+    # Restore locally persisted settings for this client (if any).
+    # When auth is enabled, prefer settings stored under the username.
     try:
-        saved_settings = load_local_settings(client_id)
+        settings_owner_id = client_id
+        if settings.enable_auth:
+            try:
+                auth_token = websocket.cookies.get("felix_session")
+                username = get_auth_manager().validate_token(auth_token) if auth_token else None
+                if username:
+                    settings_owner_id = username
+            except Exception:
+                logger.exception("ws_settings_owner_resolution_failed", client_id=client_id)
+
+        saved_settings = load_local_settings(settings_owner_id)
         if saved_settings:
             voice = saved_settings.get("voice", voice)
             model = saved_settings.get("model", model)
@@ -2780,8 +3001,20 @@ async def websocket_endpoint(websocket: WebSocket):
                             except Exception:
                                 logger.exception("ollama_model_check_failed", client_id=client_id)
 
-                        # Persist settings locally for this client
-                        save_local_settings(client_id, {
+                        # Persist settings.
+                        # When multi-user auth is enabled, store under the authenticated username
+                        # so settings follow the user across sessions/devices.
+                        owner_id = client_id
+                        if settings.enable_auth:
+                            try:
+                                auth_token = websocket.cookies.get("felix_session")
+                                username = get_auth_manager().validate_token(auth_token) if auth_token else None
+                                if username:
+                                    owner_id = username
+                            except Exception:
+                                logger.exception("ws_settings_owner_resolution_failed", client_id=client_id)
+
+                        save_local_settings(owner_id, {
                             "voice": voice,
                             "model": model,
                             "voiceSpeed": voice_speed,

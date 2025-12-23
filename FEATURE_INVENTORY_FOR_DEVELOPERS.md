@@ -804,7 +804,7 @@ from . import my_tool
 - `fastapi`, `uvicorn`, `websockets`
 - `faster-whisper`, `ctranslate2`
 - `torch`, `onnxruntime` (for VAD)
-- `edge-tts`, `aiofiles`
+- `piper` (local TTS)
 - `httpx`, `aiohttp`
 - `pydantic`, `structlog`
 - `psutil`, `python-mpd2`

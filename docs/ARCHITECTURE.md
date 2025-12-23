@@ -272,7 +272,7 @@ Client → Server:
 {"type": "stop_listening"}
 {"type": "interrupt"}
 {"type": "playback_done"}
-{"type": "settings", "theme": "midnight", "voice_speed": 100}
+{"type": "settings", "theme": "midnight", "voice": "amy", "voiceSpeed": 1.0}
 {"type": "clear_conversation"}
 {"type": "test_audio"}
 ```
