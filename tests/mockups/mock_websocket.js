@@ -16,7 +16,7 @@
  *   - An ArrayBuffer / Uint8Array
  * - Each instance supports `.close()`
  */
-export function installMockWebSocketInitScript({ globalName = '__FelixMockWebSocket' } = {}) {
+export function installMockWebSocketInitScript({ globalName = '__DominoMockWebSocket' } = {}) {
   return ({ globalName: gn = globalName } = {}) => {
     if (window[gn]) return;
 
@@ -50,8 +50,9 @@ export function installMockWebSocketInitScript({ globalName = '__FelixMockWebSoc
       send(data) {
         this.sent.push(data);
         // Back-compat for existing tests that assert outbound messages.
-        window.__felixMockWsSends = window.__felixMockWsSends || [];
-        window.__felixMockWsSends.push(data);
+        window.__dominoMockWsSends = window.__dominoMockWsSends || [];
+        window.__dominoMockWsSends.push(data);
+        window.__felixMockWsSends = window.__dominoMockWsSends;
       }
 
       close() {
@@ -87,7 +88,7 @@ export function installMockWebSocketInitScript({ globalName = '__FelixMockWebSoc
 /**
  * Emits a JSON message on the most recent WS instance.
  */
-export async function emitWsJson(page, msg, { globalName = '__FelixMockWebSocket', index = -1 } = {}) {
+export async function emitWsJson(page, msg, { globalName = '__DominoMockWebSocket', index = -1 } = {}) {
   await page.evaluate(
     ({ globalName, index, msg }) => {
       const MockWS = window[globalName];
@@ -104,7 +105,7 @@ export async function emitWsJson(page, msg, { globalName = '__FelixMockWebSocket
 /**
  * Waits until at least one WS instance exists.
  */
-export async function waitForWsInstance(page, { globalName = '__FelixMockWebSocket', timeoutMs = 10_000 } = {}) {
+export async function waitForWsInstance(page, { globalName = '__DominoMockWebSocket', timeoutMs = 10_000 } = {}) {
   await page.waitForFunction(
     ({ globalName }) => (window[globalName]?.instances?.length || 0) > 0,
     { timeout: timeoutMs, arg: { globalName } }

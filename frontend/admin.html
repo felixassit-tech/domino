@@ -1,724 +1,786 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="midnight">
+<html lang="en" data-theme="tahoe-dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Felix Admin Dashboard</title>
+  <title>Domino Admin Dashboard</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect fill='%236366f1' rx='15' width='100' height='100'/><path fill='white' d='M50 20c5.5 0 10 4.5 10 10v20c0 5.5-4.5 10-10 10s-10-4.5-10-10V30c0-5.5 4.5-10 10-10zm20 30c0 11-9 20-20 20s-20-9-20-20h6c0 7.7 6.3 14 14 14s14-6.3 14-14h6zm-17 28v12h-6v-12h6z'/></svg>">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css?v=19">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css?v=20">
   <style>
     :root {
-      --admin-accent: #8b5cf6;
-      --admin-accent-hover: #7c3aed;
-      --admin-success: #10b981;
-      --admin-danger: #ef4444;
+      --admin-bg: var(--bg-primary);
+      --admin-card-bg: var(--bg-secondary);
+      --admin-border: var(--border-color);
+      --admin-text: var(--text-primary);
+      --admin-text-muted: var(--text-secondary);
+      --admin-accent: var(--accent-primary);
+      --admin-success: #22c55e;
       --admin-warning: #f59e0b;
-      --admin-bg: #0f0f17;
-      --admin-card: #1a1a2e;
-      --admin-card-hover: #252542;
-      --admin-border: #2d2d44;
-      --admin-text: #e4e4ed;
-      --admin-text-muted: #9999b3;
+      --admin-danger: #ef4444;
     }
-    
+
     * { box-sizing: border-box; }
-    
+
     body {
       margin: 0;
-      font-family: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       background: var(--admin-bg);
       color: var(--admin-text);
       min-height: 100vh;
     }
-    
+
+    /* Glass morphism admin shell */
     .admin-shell {
       max-width: 1400px;
       margin: 0 auto;
-      padding: 24px 20px 48px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
     }
-    
+
     /* Header */
     .admin-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      flex-wrap: wrap;
       gap: 16px;
-      margin-bottom: 32px;
-      padding-bottom: 24px;
-      border-bottom: 1px solid var(--admin-border);
     }
-    
+
     .admin-title {
       display: flex;
       align-items: center;
-      gap: 16px;
+      gap: 12px;
     }
-    
+
     .admin-title h1 {
       margin: 0;
-      font-size: 1.75rem;
-      font-weight: 600;
-      background: linear-gradient(135deg, var(--admin-accent), #ec4899);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-      background-clip: text;
+      font-size: 28px;
+      font-weight: 700;
     }
-    
+
     .admin-badge {
       padding: 6px 12px;
       border-radius: 20px;
-      background: linear-gradient(135deg, var(--admin-accent), #ec4899);
+      background: linear-gradient(135deg, var(--admin-accent), color-mix(in srgb, var(--admin-accent) 70%, purple));
       color: white;
       font-size: 11px;
       font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.5px;
     }
-    
-    .header-actions {
+
+    /* Auth section */
+    .auth-section {
+      background: var(--bg-glass);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--admin-border);
+      border-radius: 16px;
+      padding: 20px;
+    }
+
+    .auth-form {
       display: flex;
       gap: 12px;
-      align-items: center;
+      align-items: flex-end;
       flex-wrap: wrap;
     }
-    
-    .header-actions input {
-      background: var(--admin-card);
+
+    .form-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .form-group label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--admin-text-muted);
+    }
+
+    .form-group input {
+      background: var(--bg-tertiary);
       border: 1px solid var(--admin-border);
       border-radius: 10px;
-      padding: 10px 16px;
+      padding: 12px 14px;
       color: var(--admin-text);
       font-size: 14px;
-      width: 240px;
-      transition: border-color 0.2s;
+      min-width: 180px;
     }
-    
-    .header-actions input:focus {
+
+    .form-group input:focus {
       outline: none;
       border-color: var(--admin-accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--admin-accent) 20%, transparent);
     }
-    
+
+    /* Buttons */
     .btn {
+      padding: 12px 20px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      border: none;
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 10px 18px;
-      border-radius: 10px;
-      font-size: 14px;
-      font-weight: 500;
-      cursor: pointer;
-      border: none;
-      transition: all 0.2s;
     }
-    
+
     .btn-primary {
       background: var(--admin-accent);
       color: white;
     }
-    
+
     .btn-primary:hover {
-      background: var(--admin-accent-hover);
+      filter: brightness(1.1);
       transform: translateY(-1px);
     }
-    
+
     .btn-secondary {
-      background: var(--admin-card);
+      background: var(--bg-glass);
       color: var(--admin-text);
       border: 1px solid var(--admin-border);
     }
-    
+
     .btn-secondary:hover {
-      background: var(--admin-card-hover);
+      background: var(--bg-tertiary);
     }
-    
+
     .btn-danger {
       background: var(--admin-danger);
       color: white;
     }
-    
-    .btn-danger:hover {
-      background: #dc2626;
-    }
 
-    /* Tools section helpers */
-    .tools-help {
-      color: var(--admin-text-muted);
-      margin-top: 0;
-      margin-bottom: 16px;
-    }
-    .tools-form-name { min-width: 240px; }
-    .tools-form-args { min-width: 380px; }
-    .tools-result-card { margin-top: 16px; }
-    .tools-result-header { margin-bottom: 10px; }
-    .tools-result-title { font-size: 1rem; }
-    .tools-result-pre {
-      margin: 0;
-      white-space: pre-wrap;
-      overflow: auto;
-      max-height: 45vh;
-    }
-    
     .btn-sm {
-      padding: 6px 12px;
+      padding: 8px 12px;
       font-size: 12px;
     }
-    
-    /* Navigation Tabs */
+
+    /* Navigation tabs */
     .admin-nav {
       display: flex;
-      gap: 8px;
-      margin-bottom: 24px;
-      background: var(--admin-card);
-      padding: 6px;
+      gap: 4px;
+      background: var(--bg-glass);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--admin-border);
       border-radius: 14px;
-      width: fit-content;
+      padding: 6px;
+      overflow-x: auto;
     }
-    
+
     .nav-tab {
-      padding: 10px 20px;
+      padding: 12px 20px;
       border-radius: 10px;
       font-size: 14px;
       font-weight: 500;
-      color: var(--admin-text-muted);
-      background: transparent;
-      border: none;
       cursor: pointer;
-      transition: all 0.2s;
+      transition: all 0.2s ease;
+      background: transparent;
+      color: var(--admin-text-muted);
+      border: none;
+      white-space: nowrap;
     }
-    
+
     .nav-tab:hover {
+      background: var(--bg-tertiary);
       color: var(--admin-text);
-      background: var(--admin-card-hover);
     }
-    
+
     .nav-tab.active {
       background: var(--admin-accent);
       color: white;
     }
-    
-    /* Sections */
-    .admin-section {
-      display: none;
-    }
-    
-    .admin-section.active {
-      display: block;
-    }
-    
+
     /* Cards */
     .card {
-      background: var(--admin-card);
+      background: var(--bg-glass);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
       border: 1px solid var(--admin-border);
       border-radius: 16px;
       padding: 20px;
-      margin-bottom: 20px;
+      box-shadow: 0 4px 24px rgba(0, 0, 0, 0.1);
     }
-    
+
     .card-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
       margin-bottom: 16px;
     }
-    
+
     .card-header h2 {
       margin: 0;
-      font-size: 1.1rem;
+      font-size: 18px;
       font-weight: 600;
     }
-    
-    .card-header .badge {
-      padding: 4px 10px;
-      border-radius: 12px;
-      background: var(--admin-card-hover);
+
+    .card-header .count {
       color: var(--admin-text-muted);
-      font-size: 12px;
+      font-size: 13px;
     }
-    
-    /* Grid layouts */
-    .grid-2 {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 20px;
-    }
-    
-    .grid-4 {
+
+    /* Stats Grid */
+    .stats-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
       gap: 16px;
     }
-    
-    /* Stats */
+
     .stat-card {
-      background: var(--admin-card);
+      background: var(--bg-glass);
+      backdrop-filter: blur(20px);
       border: 1px solid var(--admin-border);
-      border-radius: 12px;
-      padding: 16px 20px;
+      border-radius: 14px;
+      padding: 20px;
       display: flex;
       flex-direction: column;
       gap: 8px;
     }
-    
+
     .stat-label {
-      font-size: 12px;
+      font-size: 13px;
       color: var(--admin-text-muted);
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
+      font-weight: 500;
     }
-    
+
     .stat-value {
-      font-size: 1.75rem;
+      font-size: 28px;
       font-weight: 700;
     }
-    
+
     .stat-value.success { color: var(--admin-success); }
     .stat-value.warning { color: var(--admin-warning); }
     .stat-value.danger { color: var(--admin-danger); }
-    
-    /* Tables */
-    .table-wrap {
-      overflow-x: auto;
-    }
-    
-    table {
-      width: 100%;
-      border-collapse: collapse;
-    }
-    
-    th, td {
-      padding: 12px 16px;
-      text-align: left;
-      font-size: 14px;
-      border-bottom: 1px solid var(--admin-border);
-    }
-    
-    th {
-      color: var(--admin-text-muted);
-      font-weight: 600;
-      font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-    }
-    
-    tr:hover td {
-      background: var(--admin-card-hover);
-    }
-    
-    /* Forms */
-    .form-row {
-      display: flex;
+
+    /* Services status */
+    .services-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
       gap: 12px;
-      align-items: flex-end;
-      flex-wrap: wrap;
+      margin-top: 16px;
     }
-    
-    .form-group {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    
-    .form-group label {
-      font-size: 12px;
-      color: var(--admin-text-muted);
-      font-weight: 500;
-    }
-    
-    .form-group input,
-    .form-group select {
-      background: var(--admin-bg);
-      border: 1px solid var(--admin-border);
-      border-radius: 8px;
-      padding: 10px 14px;
-      color: var(--admin-text);
-      font-size: 14px;
-      min-width: 160px;
-    }
-    
-    .form-group input:focus,
-    .form-group select:focus {
-      outline: none;
-      border-color: var(--admin-accent);
-    }
-    
-    .checkbox-label {
+
+    .service-item {
       display: flex;
       align-items: center;
-      gap: 8px;
-      font-size: 14px;
-      cursor: pointer;
+      gap: 10px;
+      padding: 12px 14px;
+      background: var(--bg-tertiary);
+      border-radius: 10px;
+      font-size: 13px;
     }
-    
-    .checkbox-label input[type="checkbox"] {
-      width: 18px;
-      height: 18px;
-      accent-color: var(--admin-accent);
-    }
-    
-    /* User list */
-    .user-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 12px 0;
-      border-bottom: 1px solid var(--admin-border);
-    }
-    
-    .user-row:last-child {
-      border-bottom: none;
-    }
-    
-    .user-info {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-    
-    .user-avatar {
-      width: 40px;
-      height: 40px;
-      border-radius: 50%;
-      background: linear-gradient(135deg, var(--admin-accent), #ec4899);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-weight: 600;
-      font-size: 16px;
-      color: white;
-    }
-    
-    .user-details h4 {
-      margin: 0;
-      font-size: 14px;
-      font-weight: 500;
-    }
-    
-    .user-details p {
-      margin: 2px 0 0;
-      font-size: 12px;
-      color: var(--admin-text-muted);
-    }
-    
-    .user-badge {
-      padding: 4px 10px;
-      border-radius: 12px;
-      font-size: 11px;
-      font-weight: 600;
-      text-transform: uppercase;
-    }
-    
-    .user-badge.admin {
-      background: rgba(139, 92, 246, 0.2);
-      color: var(--admin-accent);
-    }
-    
-    .user-badge.user {
-      background: rgba(16, 185, 129, 0.2);
-      color: var(--admin-success);
-    }
-    
-    .user-actions {
-      display: flex;
-      gap: 8px;
-    }
-    
-    /* Status indicators */
+
     .status-dot {
       width: 10px;
       height: 10px;
       border-radius: 50%;
-      display: inline-block;
+      flex-shrink: 0;
     }
-    
-    .status-dot.online { background: var(--admin-success); }
-    .status-dot.offline { background: var(--admin-text-muted); }
+
+    .status-dot.online { background: var(--admin-success); box-shadow: 0 0 8px var(--admin-success); }
+    .status-dot.offline { background: var(--admin-danger); }
     .status-dot.warning { background: var(--admin-warning); }
-    .status-dot.error { background: var(--admin-danger); }
-    
-    /* Messages */
-    .message {
-      padding: 12px 16px;
-      border-radius: 8px;
-      margin-bottom: 12px;
-      font-size: 14px;
+
+    /* Sections */
+    .admin-section {
+      display: none;
     }
-    
-    .message.success {
-      background: rgba(16, 185, 129, 0.15);
-      color: var(--admin-success);
-      border: 1px solid var(--admin-success);
+
+    .admin-section.active {
+      display: block;
     }
-    
-    .message.error {
-      background: rgba(239, 68, 68, 0.15);
-      color: var(--admin-danger);
-      border: 1px solid var(--admin-danger);
+
+    /* Grid layouts */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+      gap: 20px;
     }
-    
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 20px;
+    }
+
+    /* Tables */
+    .table-wrapper {
+      overflow-x: auto;
+      border-radius: 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    th, td {
+      padding: 14px 12px;
+      text-align: left;
+      font-size: 13px;
+    }
+
+    th {
+      color: var(--admin-text-muted);
+      font-weight: 600;
+      text-transform: uppercase;
+      font-size: 11px;
+      letter-spacing: 0.5px;
+      border-bottom: 1px solid var(--admin-border);
+    }
+
+    tbody tr {
+      border-bottom: 1px solid color-mix(in srgb, var(--admin-border) 50%, transparent);
+      transition: background 0.15s ease;
+    }
+
+    tbody tr:hover {
+      background: var(--bg-tertiary);
+    }
+
+    td code {
+      background: var(--bg-tertiary);
+      padding: 4px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+
+    /* User rows */
+    .user-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 16px;
+      background: var(--bg-tertiary);
+      border-radius: 12px;
+      margin-bottom: 10px;
+      transition: all 0.2s ease;
+    }
+
+    .user-row:hover {
+      background: var(--bg-secondary);
+      transform: translateX(4px);
+    }
+
+    .user-info {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .user-avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, var(--admin-accent), color-mix(in srgb, var(--admin-accent) 70%, purple));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      font-weight: 600;
+      color: white;
+    }
+
+    .user-details h4 {
+      margin: 0 0 4px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    .user-details p {
+      margin: 0;
+      font-size: 12px;
+      color: var(--admin-text-muted);
+    }
+
+    .user-badge {
+      padding: 6px 12px;
+      border-radius: 20px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+
+    .user-badge.admin {
+      background: linear-gradient(135deg, var(--admin-accent), color-mix(in srgb, var(--admin-accent) 70%, purple));
+      color: white;
+    }
+
+    .user-badge.user {
+      background: var(--bg-glass);
+      color: var(--admin-text-muted);
+      border: 1px solid var(--admin-border);
+    }
+
+    .user-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    /* Log items */
+    .log-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 400px;
+      overflow-y: auto;
+    }
+
+    .log-item {
+      padding: 12px 14px;
+      background: var(--bg-tertiary);
+      border-radius: 10px;
+      font-size: 13px;
+    }
+
+    .log-item .meta {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 6px;
+      font-size: 11px;
+    }
+
+    .log-item .level {
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+
+    .log-item .level.info { background: color-mix(in srgb, var(--admin-accent) 20%, transparent); color: var(--admin-accent); }
+    .log-item .level.warning { background: color-mix(in srgb, var(--admin-warning) 20%, transparent); color: var(--admin-warning); }
+    .log-item .level.error { background: color-mix(in srgb, var(--admin-danger) 20%, transparent); color: var(--admin-danger); }
+    .log-item .level.debug { background: var(--bg-glass); color: var(--admin-text-muted); }
+
     /* Empty state */
     .empty-state {
       text-align: center;
       padding: 40px 20px;
       color: var(--admin-text-muted);
+      font-size: 14px;
     }
-    
-    .empty-state svg {
-      width: 64px;
-      height: 64px;
-      margin-bottom: 16px;
-      opacity: 0.5;
+
+    /* Messages */
+    #messageArea {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      z-index: 1000;
     }
-    
-    /* Scrollable lists */
-    .scrollable-list {
-      max-height: 400px;
-      overflow-y: auto;
+
+    .message {
+      padding: 14px 20px;
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 500;
+      animation: slideIn 0.3s ease;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
     }
-    
-    /* Log items */
-    .log-item {
-      padding: 12px;
-      background: var(--admin-bg);
-      border-radius: 8px;
-      margin-bottom: 8px;
-      font-size: 13px;
+
+    .message.success {
+      background: var(--admin-success);
+      color: white;
     }
-    
-    .log-item .meta {
+
+    .message.error {
+      background: var(--admin-danger);
+      color: white;
+    }
+
+    @keyframes slideIn {
+      from {
+        opacity: 0;
+        transform: translateX(20px);
+      }
+      to {
+        opacity: 1;
+        transform: translateX(0);
+      }
+    }
+
+    /* Create user form */
+    .create-user-form {
       display: flex;
       gap: 12px;
-      margin-bottom: 4px;
-      color: var(--admin-text-muted);
-      font-size: 11px;
+      align-items: flex-end;
+      flex-wrap: wrap;
+      padding: 16px;
+      background: var(--bg-tertiary);
+      border-radius: 12px;
+      margin-bottom: 20px;
     }
-    
-    .log-item .level {
-      font-weight: 600;
-      text-transform: uppercase;
+
+    .create-user-form .form-group {
+      flex: 1;
+      min-width: 150px;
     }
-    
-    .log-item .level.error { color: var(--admin-danger); }
-    .log-item .level.warning { color: var(--admin-warning); }
-    .log-item .level.info { color: var(--admin-accent); }
-    
-    /* Hidden by default */
-    .hidden { display: none !important; }
-    
-    /* Link back */
-    .back-link {
-      display: inline-flex;
+
+    .checkbox-group {
+      display: flex;
       align-items: center;
       gap: 8px;
-      color: var(--admin-text-muted);
-      text-decoration: none;
-      font-size: 14px;
-      margin-bottom: 20px;
-      transition: color 0.2s;
+      padding-bottom: 12px;
     }
-    
-    .back-link:hover {
+
+    .checkbox-group input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--admin-accent);
+    }
+
+    /* Tool exec */
+    .tool-exec-form {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .tool-exec-form textarea {
+      background: var(--bg-tertiary);
+      border: 1px solid var(--admin-border);
+      border-radius: 10px;
+      padding: 12px;
       color: var(--admin-text);
-    }
-
-    /* Auth controls */
-    .auth-row {
-      display: flex;
-      gap: 12px;
-      align-items: center;
-    }
-    .auth-advanced {
-      display: flex;
-      gap: 12px;
-      align-items: center;
-      width: 100%;
-      margin-top: 10px;
-      padding-top: 10px;
-      border-top: 1px solid var(--admin-border);
-    }
-
-    .auth-help {
-      color: var(--admin-text-muted);
+      font-family: 'SF Mono', Monaco, Consolas, monospace;
       font-size: 13px;
-      margin: 0;
-      flex-basis: 100%;
+      min-height: 100px;
+      resize: vertical;
     }
-    .btn-link {
-      background: transparent;
+
+    .tool-exec-result {
+      background: var(--bg-tertiary);
+      border-radius: 10px;
+      padding: 16px;
+      font-family: 'SF Mono', Monaco, Consolas, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-all;
+      max-height: 300px;
+      overflow-y: auto;
+    }
+
+    /* Advanced auth toggle */
+    .advanced-toggle {
+      font-size: 12px;
       color: var(--admin-text-muted);
-      border: 1px solid transparent;
-      padding: 8px 10px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 12px;
     }
-    .btn-link:hover {
-      color: var(--admin-text);
-      background: rgba(255,255,255,0.04);
-      border-color: var(--admin-border);
+
+    .hidden {
+      display: none !important;
     }
-    .auth-input-sm { width: 180px; }
-    .auth-input-md { width: 220px; }
+
+    /* Scrollbar styling */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background: var(--admin-border);
+      border-radius: 4px;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--admin-text-muted);
+    }
+
+    @media (max-width: 768px) {
+      .admin-shell {
+        padding: 16px;
+      }
+
+      .admin-header {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+
+      .grid-2, .grid-3 {
+        grid-template-columns: 1fr;
+      }
+    }
   </style>
 </head>
 <body>
+  <div id="messageArea"></div>
+
   <main class="admin-shell">
-    <a href="/" class="back-link">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-        <path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/>
-      </svg>
-      Back to Felix
-    </a>
-    
+    <!-- Header -->
     <header class="admin-header">
       <div class="admin-title">
         <span class="admin-badge">Admin</span>
-        <h1>Felix Dashboard</h1>
+        <h1>Domino Dashboard</h1>
       </div>
-      <div class="header-actions">
-        <form id="adminLoginForm" class="auth-row">
-          <input id="adminUsername" class="auth-input-sm" type="text" autocomplete="username" placeholder="Username" required>
-          <input id="adminPassword" class="auth-input-sm" type="password" autocomplete="current-password" placeholder="Password" required>
-          <button id="adminLoginBtn" type="submit" class="btn btn-primary">Login</button>
-        </form>
-        <button id="toggleAdvancedAuth" class="btn btn-link" type="button" aria-expanded="false">Advanced</button>
+      <div style="display: flex; gap: 8px;">
         <button id="refresh" class="btn btn-secondary">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M23 4v6h-6M1 20v-6h6"/>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
           </svg>
-          Refresh
+          <span>Refresh</span>
         </button>
-        <a href="/?debug=1" class="btn btn-secondary" title="Open Felix UI with debug overlay enabled">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-8 14H7v-2h4v2zm6-4H7v-2h10v2zm0-4H7V7h10v2z"/>
-          </svg>
-          Open Felix (Debug)
-        </a>
       </div>
     </header>
 
-    <div id="advancedAuth" class="auth-advanced hidden" role="region" aria-label="Advanced authentication">
-      <p class="auth-help">Advanced (legacy): Felix prefers cookie sessions. Only paste a token for scripts/edge cases when cookies can’t be used.</p>
-      <input id="tokenInput" class="auth-input-md" type="password" placeholder="Paste a legacy session token (optional)">
-      <button id="saveToken" class="btn btn-secondary" type="button">Use token</button>
-      <a href="/" class="btn btn-secondary" title="Open Felix to sign in">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/>
+    <!-- Auth Section -->
+    <section class="auth-section">
+      <form id="adminLoginForm" class="auth-form">
+        <div class="form-group">
+          <label for="adminUsername">Username</label>
+          <input type="text" id="adminUsername" placeholder="admin" autocomplete="username">
+        </div>
+        <div class="form-group">
+          <label for="adminPassword">Password</label>
+          <input type="password" id="adminPassword" placeholder="••••••••" autocomplete="current-password">
+        </div>
+        <button type="submit" id="adminLoginBtn" class="btn btn-primary">Login</button>
+      </form>
+      
+      <div class="advanced-toggle" id="toggleAdvancedAuth" aria-expanded="false">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M9 18l6-6-6-6"/>
         </svg>
-        Open Felix
-      </a>
-    </div>
-    
-    <div id="messageArea"></div>
-    
+        Advanced: Token Authentication
+      </div>
+      
+      <div id="advancedAuth" class="hidden" style="margin-top: 12px;">
+        <div class="auth-form">
+          <div class="form-group">
+            <label for="tokenInput">Admin Token</label>
+            <input type="password" id="tokenInput" placeholder="Paste your admin token">
+          </div>
+          <button type="button" id="saveToken" class="btn btn-secondary">Save Token</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs -->
     <nav class="admin-nav">
       <button class="nav-tab active" data-section="overview">Overview</button>
       <button class="nav-tab" data-section="users">Users</button>
       <button class="nav-tab" data-section="sessions">Sessions</button>
-      <button class="nav-tab" data-section="features">Features</button>
+      <button class="nav-tab" data-section="features">Modules</button>
       <button class="nav-tab" data-section="tools">Tools</button>
       <button class="nav-tab" data-section="logs">Logs</button>
     </nav>
-    
+
     <!-- Overview Section -->
-    <section class="admin-section active" id="sectionOverview">
-      <div class="grid-4" id="statsGrid">
+    <section id="sectionOverview" class="admin-section active">
+      <!-- Stats -->
+      <div class="stats-grid" style="margin-bottom: 20px;">
         <div class="stat-card">
-          <span class="stat-label">Status</span>
-          <span class="stat-value success" id="statusValue">—</span>
+          <span class="stat-label">System Status</span>
+          <span class="stat-value" id="statusValue">—</span>
         </div>
         <div class="stat-card">
           <span class="stat-label">Active Sessions</span>
           <span class="stat-value" id="sessionsValue">0</span>
         </div>
         <div class="stat-card">
-          <span class="stat-label">Users</span>
+          <span class="stat-label">Registered Users</span>
           <span class="stat-value" id="usersValue">0</span>
         </div>
         <div class="stat-card">
-          <span class="stat-label">Tools</span>
+          <span class="stat-label">Tools Registered</span>
           <span class="stat-value" id="toolsValue">0</span>
         </div>
       </div>
-      
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-header">
-            <h2>Services</h2>
-          </div>
-          <table id="servicesTable">
-            <thead>
-              <tr>
-                <th>Service</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr><td>STT (Whisper)</td><td id="sttStatus">—</td></tr>
-              <tr><td>LLM (Ollama)</td><td id="llmStatus">—</td></tr>
-              <tr><td>TTS (Piper)</td><td id="ttsStatus">—</td></tr>
-              <tr><td>ComfyUI</td><td id="comfyStatus">—</td></tr>
-            </tbody>
-          </table>
+
+      <!-- Services -->
+      <div class="card">
+        <div class="card-header">
+          <h2>Services</h2>
         </div>
-        
-        <div class="card">
-          <div class="card-header">
-            <h2>Recent Events</h2>
-            <span class="badge" id="eventCount">0</span>
+        <div class="services-grid">
+          <div class="service-item">
+            <span class="status-dot" id="sttStatus"></span>
+            <span>Speech-to-Text</span>
           </div>
-          <div class="scrollable-list" id="eventsList">
-            <div class="empty-state">No events yet</div>
+          <div class="service-item">
+            <span class="status-dot" id="llmStatus"></span>
+            <span>LLM</span>
           </div>
+          <div class="service-item">
+            <span class="status-dot" id="ttsStatus"></span>
+            <span>Text-to-Speech</span>
+          </div>
+          <div class="service-item">
+            <span class="status-dot" id="comfyStatus"></span>
+            <span>ComfyUI</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Events -->
+      <div class="card" style="margin-top: 20px;">
+        <div class="card-header">
+          <h2>Recent Events</h2>
+          <span class="count" id="eventCount">0</span>
+        </div>
+        <div class="log-list" id="eventsList">
+          <div class="empty-state">No events yet</div>
         </div>
       </div>
     </section>
-    
+
     <!-- Users Section -->
-    <section class="admin-section" id="sectionUsers">
-      <div class="card">
-        <div class="card-header">
-          <h2>Create New User</h2>
-        </div>
-        <form id="createUserForm" class="form-row">
-          <div class="form-group">
-            <label for="newUsername">Username</label>
-            <input type="text" id="newUsername" placeholder="username" required>
-          </div>
-          <div class="form-group">
-            <label for="newPassword">Password</label>
-            <input type="password" id="newPassword" placeholder="password" required>
-          </div>
-          <div class="form-group">
-            <label>&nbsp;</label>
-            <label class="checkbox-label">
-              <input type="checkbox" id="newIsAdmin">
-              Admin privileges
-            </label>
-          </div>
-          <button type="submit" class="btn btn-primary">Create User</button>
-        </form>
-      </div>
-      
+    <section id="sectionUsers" class="admin-section">
       <div class="card">
         <div class="card-header">
           <h2>User Management</h2>
-          <span class="badge" id="userCount">0 users</span>
+          <span class="count" id="userCount">0 users</span>
         </div>
+
+        <!-- Create User Form -->
+        <form id="createUserForm" class="create-user-form">
+          <div class="form-group">
+            <label for="newUsername">Username</label>
+            <input type="text" id="newUsername" placeholder="Enter username" required>
+          </div>
+          <div class="form-group">
+            <label for="newPassword">Password</label>
+            <input type="password" id="newPassword" placeholder="Enter password" required>
+          </div>
+          <div class="checkbox-group">
+            <input type="checkbox" id="newIsAdmin">
+            <label for="newIsAdmin">Admin</label>
+          </div>
+          <button type="submit" class="btn btn-primary">Create User</button>
+        </form>
+
+        <!-- Users List -->
         <div id="usersList">
           <div class="empty-state">Loading users...</div>
         </div>
       </div>
     </section>
-    
+
     <!-- Sessions Section -->
-    <section class="admin-section" id="sectionSessions">
+    <section id="sectionSessions" class="admin-section">
       <div class="card">
         <div class="card-header">
           <h2>Active Sessions</h2>
-          <span class="badge" id="sessionCount">0 active</span>
+          <span class="count" id="sessionCount">0 active</span>
         </div>
-        <div class="table-wrap">
+        <div class="table-wrapper">
           <table id="sessionsTable">
             <thead>
               <tr>
@@ -726,7 +788,7 @@
                 <th>User</th>
                 <th>State</th>
                 <th>Last Activity</th>
-                <th>Messages</th>
+                <th>History</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -734,80 +796,67 @@
         </div>
       </div>
     </section>
-    
-    <!-- Features Section -->
-    <section class="admin-section" id="sectionFeatures">
-      <div class="card">
-        <div class="card-header">
-          <h2>Flyout Extensions</h2>
+
+    <!-- Features/Modules Section -->
+    <section id="sectionFeatures" class="admin-section">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>Enabled Flyouts</h2>
+          </div>
+          <div id="flyoutsList">
+            <div class="empty-state">Loading flyout extensions...</div>
+          </div>
         </div>
-        <p class="tools-help">
-          Manage which flyout panels are available to users. Built-in flyouts cannot be disabled.
-        </p>
-        <div id="flyoutsList">
-          <div class="empty-state">Loading flyout extensions…</div>
-        </div>
-      </div>
-      
-      <div class="card">
-        <div class="card-header">
-          <h2>Available Extensions</h2>
-        </div>
-        <p class="tools-help">
-          Enable optional flyout tabs for your account.
-        </p>
-        <div id="extensionsList">
-          <div class="empty-state">Loading available extensions…</div>
+        <div class="card">
+          <div class="card-header">
+            <h2>Available Extensions</h2>
+          </div>
+          <div id="extensionsList">
+            <div class="empty-state">Loading available extensions...</div>
+          </div>
         </div>
       </div>
     </section>
 
     <!-- Tools Section -->
-    <section class="admin-section" id="sectionTools">
+    <section id="sectionTools" class="admin-section">
       <div class="card">
         <div class="card-header">
-          <h2>Execute Tool (Demo)</h2>
-          <span class="badge">Admin-only</span>
+          <h2>Execute Tool</h2>
         </div>
-        <p class="tools-help">
-          Run a tool directly on the server (no LLM required). Use this to demo flyouts.
-        </p>
-
-        <form id="toolExecForm" class="form-row">
-          <div class="form-group tools-form-name">
-            <label for="toolExecName">Tool name</label>
-            <input type="text" id="toolExecName" value="demo_flyout" required>
+        <form id="toolExecForm" class="tool-exec-form">
+          <div class="form-group">
+            <label for="toolExecName">Tool Name</label>
+            <input type="text" id="toolExecName" placeholder="e.g., remember, forget, calendar_list">
           </div>
-          <div class="form-group tools-form-args">
+          <div class="form-group">
             <label for="toolExecArgs">Arguments (JSON)</label>
-            <input type="text" id="toolExecArgs" value='{"variant":"basic"}'>
+            <textarea id="toolExecArgs" placeholder='{"key": "value"}'></textarea>
           </div>
-          <button type="submit" class="btn btn-primary">Run tool</button>
+          <button type="submit" class="btn btn-primary">Execute</button>
         </form>
-
-        <div class="card tools-result-card">
-          <div class="card-header tools-result-header">
-            <h2 class="tools-result-title">Last result</h2>
-          </div>
-          <pre id="toolExecResult" class="tools-result-pre"></pre>
+        <div class="card-header" style="margin-top: 20px;">
+          <h2>Result</h2>
         </div>
+        <pre id="toolExecResult" class="tool-exec-result">No result yet</pre>
       </div>
     </section>
-    
+
     <!-- Logs Section -->
-    <section class="admin-section" id="sectionLogs">
+    <section id="sectionLogs" class="admin-section">
       <div class="card">
         <div class="card-header">
           <h2>System Logs</h2>
-          <span class="badge" id="logCount">0</span>
+          <span class="count" id="logCount">0</span>
         </div>
-        <div class="scrollable-list" id="logsList">
+        <div class="log-list" id="logsList">
           <div class="empty-state">No logs yet</div>
         </div>
       </div>
     </section>
   </main>
-  
+
   <script type="module" src="/static/admin.js"></script>
 </body>
 </html>

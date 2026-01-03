@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
-const USERNAME = process.env.FELIX_USERNAME || 'admin';
-const PASSWORD = process.env.FELIX_PASSWORD || 'felix2024';
+const USERNAME = process.env.DOMINO_USERNAME || process.env.FELIX_USERNAME || 'admin';
+const PASSWORD = process.env.DOMINO_PASSWORD || process.env.FELIX_PASSWORD || 'felix2024';
 
 async function ensureLoggedIn(page, baseURL) {
   // Deterministic auth: log in via API, then plant token into localStorage before app boot.
@@ -15,7 +15,7 @@ async function ensureLoggedIn(page, baseURL) {
 
   await page.addInitScript((t) => {
     try {
-      localStorage.setItem('felixAuthToken', t);
+      localStorage.setItem('dominoAuthToken', t);
       // Some code paths may still look for access_token.
       localStorage.setItem('access_token', t);
     } catch {

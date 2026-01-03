@@ -27,10 +27,183 @@ let currentTrack = {
 // Browser-local library + queue (no uploads)
 // ========================================
 
-const STORAGE_KEY = 'felix_music_library_v1';
-const QUEUE_KEY = 'felix_music_queue_v1';
-const PLAYLISTS_KEY = 'felix_music_playlists_v1';
-const SETTINGS_KEY = 'felix_music_settings_v1';
+const STORAGE_KEY = 'domino_music_library_v1';
+const QUEUE_KEY = 'domino_music_queue_v1';
+const PLAYLISTS_KEY = 'domino_music_playlists_v1';
+const SETTINGS_KEY = 'domino_music_settings_v1';
+
+// Legacy keys (pre-rename). We migrate on startup.
+const LEGACY_STORAGE_KEY = 'felix_music_library_v1';
+const LEGACY_QUEUE_KEY = 'felix_music_queue_v1';
+const LEGACY_PLAYLISTS_KEY = 'felix_music_playlists_v1';
+const LEGACY_SETTINGS_KEY = 'felix_music_settings_v1';
+
+// IndexedDB for persisting file blobs
+const DB_NAME = 'domino_music_db';
+const LEGACY_DB_NAME = 'felix_music_db';
+const DB_VERSION = 1;
+const STORE_NAME = 'tracks';
+
+function migrateLegacyLocalStorage() {
+    const pairs = [
+        [LEGACY_STORAGE_KEY, STORAGE_KEY],
+        [LEGACY_QUEUE_KEY, QUEUE_KEY],
+        [LEGACY_PLAYLISTS_KEY, PLAYLISTS_KEY],
+        [LEGACY_SETTINGS_KEY, SETTINGS_KEY],
+    ];
+    for (const [legacyKey, newKey] of pairs) {
+        try {
+            if (localStorage.getItem(newKey) == null) {
+                const legacyValue = localStorage.getItem(legacyKey);
+                if (legacyValue != null) {
+                    localStorage.setItem(newKey, legacyValue);
+                }
+            }
+        } catch {
+            // Ignore storage errors
+        }
+    }
+}
+
+async function migrateLegacyIndexedDB() {
+    // Best-effort migration from the old DB name to the new one.
+    // If anything fails, we keep going; the app remains usable.
+    try {
+        // Quick existence check: opening a DB that doesn't exist still succeeds.
+        const legacyRequest = indexedDB.open(LEGACY_DB_NAME, DB_VERSION);
+        const legacyDb = await new Promise((resolve, reject) => {
+            legacyRequest.onerror = () => reject(legacyRequest.error);
+            legacyRequest.onsuccess = () => resolve(legacyRequest.result);
+            legacyRequest.onupgradeneeded = () => {
+                // Old DB didn't exist; nothing to migrate.
+            };
+        });
+
+        // If the legacy DB has no tracks store, nothing to do.
+        if (!legacyDb.objectStoreNames.contains(STORE_NAME)) {
+            try { legacyDb.close(); } catch { /* ignore */ }
+            return;
+        }
+
+        const newDb = await openDB();
+
+        const readTx = legacyDb.transaction(STORE_NAME, 'readonly');
+        const readStore = readTx.objectStore(STORE_NAME);
+        const keysRequest = readStore.getAllKeys();
+        const keys = await new Promise((resolve, reject) => {
+            keysRequest.onsuccess = () => resolve(keysRequest.result || []);
+            keysRequest.onerror = () => reject(keysRequest.error);
+        });
+
+        if (!keys.length) {
+            try { legacyDb.close(); } catch { /* ignore */ }
+            return;
+        }
+
+        const writeTx = newDb.transaction(STORE_NAME, 'readwrite');
+        const writeStore = writeTx.objectStore(STORE_NAME);
+
+        for (const key of keys) {
+            const getReq = readStore.get(key);
+            // eslint-disable-next-line no-await-in-loop
+            const value = await new Promise((resolve, reject) => {
+                getReq.onsuccess = () => resolve(getReq.result);
+                getReq.onerror = () => reject(getReq.error);
+            });
+            if (value) {
+                writeStore.put(value, key);
+            }
+        }
+
+        await new Promise((resolve, reject) => {
+            writeTx.oncomplete = () => resolve();
+            writeTx.onerror = () => reject(writeTx.error);
+        });
+
+        try { legacyDb.close(); } catch { /* ignore */ }
+
+        // If we got this far, we can delete the legacy DB.
+        try {
+            indexedDB.deleteDatabase(LEGACY_DB_NAME);
+        } catch {
+            // Ignore
+        }
+    } catch {
+        // Ignore migration failures
+    }
+}
+
+function openDB() {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open(DB_NAME, DB_VERSION);
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(request.result);
+        request.onupgradeneeded = (event) => {
+            const db = event.target.result;
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+                db.createObjectStore(STORE_NAME);
+            }
+        };
+    });
+}
+
+async function saveFileToDB(id, file) {
+    try {
+        const db = await openDB();
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.put(file, id);
+        return new Promise((resolve, reject) => {
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    } catch (e) {
+        console.error('Failed to save file to DB:', e);
+    }
+}
+
+async function loadFilesFromDB() {
+    try {
+        const db = await openDB();
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const request = store.getAllKeys();
+        
+        const keys = await new Promise((resolve, reject) => {
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+
+        for (const key of keys) {
+            const fileRequest = store.get(key);
+            const file = await new Promise((resolve, reject) => {
+                fileRequest.onsuccess = () => resolve(fileRequest.result);
+                fileRequest.onerror = () => reject(fileRequest.error);
+            });
+            if (file) {
+                fileHandles.set(key, file);
+            }
+        }
+        console.log(`Restored ${keys.length} tracks from IndexedDB`);
+    } catch (e) {
+        console.error('Failed to load files from DB:', e);
+    }
+}
+
+async function deleteFileFromDB(id) {
+    try {
+        const db = await openDB();
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.delete(id);
+        return new Promise((resolve, reject) => {
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    } catch (e) {
+        console.error('Failed to delete file from DB:', e);
+    }
+}
 
 /**
  * Ephemeral in-memory file handles.
@@ -68,20 +241,20 @@ let settings = {
 let audioEl = null;
 let currentQueueIndex = -1;
 
-// Demo mode (deterministic, no file picker) for tests + onboarding.
-// In demo mode we generate a couple short tones and expose them as pseudo-files
-// via a Blob, so normal playback paths work.
-const MUSIC_DEMO_KEY = 'felix_music_demo_v1';
-let demoModeEnabled = false;
 let progressRaf = null;
 
-function loadDemoModeFromStorage() {
-    demoModeEnabled = localStorage.getItem(MUSIC_DEMO_KEY) === '1';
+function hasLocalQueue() {
+    return Array.isArray(queue) && queue.length > 0;
 }
 
-function setDemoModeEnabled(enabled) {
-    demoModeEnabled = !!enabled;
-    localStorage.setItem(MUSIC_DEMO_KEY, demoModeEnabled ? '1' : '0');
+function isLocalPlaybackAvailable() {
+    // Local playback is available if we have a queued track or an active audio element source.
+    return hasLocalQueue() || (!!audioEl && !!audioEl.src);
+}
+
+function shouldUseServerPlayback() {
+    // Server/MPD playback is a fallback when there is no browser-local queue.
+    return !isLocalPlaybackAvailable();
 }
 
 function safeJsonParse(str, fallback) {
@@ -149,6 +322,8 @@ function ensureAudioEl() {
     if (audioEl) return audioEl;
     audioEl = document.createElement('audio');
     audioEl.preload = 'metadata';
+    // Apply current UI volume to the local audio element.
+    audioEl.volume = Math.max(0, Math.min(1, (currentVolume || 0) / 100));
     audioEl.addEventListener('timeupdate', () => {
         updateLocalProgressUI();
     });
@@ -172,28 +347,53 @@ function ensureAudioEl() {
 
 function formatTime(seconds) {
     const s = Math.max(0, Math.floor(seconds || 0));
-    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const mm = String(Math.floor(s / 60));
     const ss = String(s % 60).padStart(2, '0');
     return `${mm}:${ss}`;
 }
 
+function updatePlayPauseIcon() {
+    const btn = document.getElementById('musicBtnPlayPause');
+    if (!btn) return;
+    const playIcon = btn.querySelector('.icon-play');
+    const pauseIcon = btn.querySelector('.icon-pause');
+    if (playIcon) playIcon.style.display = isPlaying ? 'none' : 'block';
+    if (pauseIcon) pauseIcon.style.display = isPlaying ? 'block' : 'none';
+}
+
 function updateLocalProgressUI() {
-    const nowMetaEl = document.getElementById('musicNowPlayingMeta');
-    if (!nowMetaEl) return;
     if (!audioEl) return;
 
     const elapsed = Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : 0;
     const duration = Number.isFinite(audioEl.duration) ? audioEl.duration : 0;
     const pct = duration > 0 ? Math.min(100, (elapsed / duration) * 100) : 0;
 
-    // Preserve any base meta prefix (set in setNowPlayingFromMeta)
-    // and append a deterministic timer suffix for UX + tests.
-    const base = nowMetaEl.dataset.baseMeta || nowMetaEl.textContent || '—';
-    nowMetaEl.textContent = `${base} • ${formatTime(elapsed)} / ${duration > 0 ? formatTime(duration) : '--:--'}`;
+    // Update new fullscreen player progress
+    const timeElapsed = document.getElementById('musicTimeElapsed');
+    const timeRemaining = document.getElementById('musicTimeRemaining');
+    const progressFill = document.getElementById('musicProgressFill');
+    const progressThumb = document.getElementById('musicProgressThumb');
+    
+    if (timeElapsed) timeElapsed.textContent = formatTime(elapsed);
+    if (timeRemaining) timeRemaining.textContent = duration > 0 ? `-${formatTime(duration - elapsed)}` : '-0:00';
+    if (progressFill) progressFill.style.width = `${pct}%`;
+    if (progressThumb) progressThumb.style.left = `${pct}%`;
 
-    // Also update the mini player progress bar so it reflects local playback.
+    // Also update the mini player progress bar
     const progressBar = document.getElementById('musicProgressBar');
     if (progressBar) progressBar.style.width = `${pct}%`;
+    
+    // Update track info in fullscreen player
+    const trackTitle = document.getElementById('musicTrackTitle');
+    const trackArtist = document.getElementById('musicTrackArtist');
+    if (trackTitle && currentQueueIndex >= 0) {
+        const meta = library.find(t => t.id === queue[currentQueueIndex]);
+        trackTitle.textContent = meta?.name?.replace(/\.[^/.]+$/, '') || 'Unknown Track';
+        trackArtist.textContent = meta?.artist || 'Unknown Artist';
+    }
+    
+    // Update play/pause icon
+    updatePlayPauseIcon();
 }
 
 function startProgressLoop() {
@@ -215,6 +415,8 @@ function setLocalPlaying(playing) {
     const wasPlaying = isPlaying;
     isPlaying = !!playing;
     updatePlayerUI();
+    updatePlayPauseIcon();
+    renderMusicPanel(); // Update carousel active state
 
     // Update avatar state
     if (isPlaying && !wasPlaying) {
@@ -228,27 +430,20 @@ function setLocalPlaying(playing) {
             setAvatarState(AVATAR_STATES.IDLE);
         }
     }
-
-    // Sync queue play/pause button label if present
-    const qp = document.getElementById('musicQueuePlayPause');
-    if (qp) qp.textContent = isPlaying ? 'Pause' : 'Play';
 }
 
 function setNowPlayingFromMeta(meta) {
-    currentTrack.title = meta?.name || 'Unknown Track';
-    currentTrack.artist = 'Local file';
+    currentTrack.title = meta?.name?.replace(/\.[^/.]+$/, '') || 'Unknown Track';
+    currentTrack.artist = meta?.artist || 'Local file';
     currentTrack.elapsed = 0;
     currentTrack.duration = 0;
     updatePlayerUI();
 
-    const titleEl = document.getElementById('musicNowPlayingTitle');
-    const metaEl = document.getElementById('musicNowPlayingMeta');
+    // Update new music panel UI elements
+    const titleEl = document.getElementById('musicTrackTitle');
+    const artistEl = document.getElementById('musicTrackArtist');
     if (titleEl) titleEl.textContent = currentTrack.title;
-    if (metaEl) {
-        const base = meta?.type ? meta.type : '—';
-        metaEl.dataset.baseMeta = base;
-        metaEl.textContent = base;
-    }
+    if (artistEl) artistEl.textContent = currentTrack.artist;
 }
 
 function writeAscii(view, offset, str) {
@@ -308,187 +503,233 @@ function generateToneWavBlob({
     return new Blob([buffer], { type: 'audio/wav' });
 }
 
-function ensureDemoTracksSeeded() {
-    if (!demoModeEnabled) return;
-    const demoPrefix = 'demo:';
-
-    // Make sure we have the latest persisted state in memory before deciding.
-    // (The Playwright hook calls this too, but this keeps it safe if used elsewhere.)
-    if (!Array.isArray(library) || library.length === 0) {
-        loadLibraryFromStorage();
-    }
-    if (!Array.isArray(queue)) {
-        loadQueueFromStorage();
-    }
-
-    // If demo tracks already exist, do nothing.
-    if (library.some(t => String(t.id || '').startsWith(demoPrefix))) return;
-
-    const demos = [
-        { id: `${demoPrefix}tone-a4`, name: 'Demo Track 1 (A4)', type: 'audio/wav', freq: 440 },
-        { id: `${demoPrefix}tone-c5`, name: 'Demo Track 2 (C5)', type: 'audio/wav', freq: 523.25 },
-    ];
-
-    for (const d of demos) {
-        library.push({
-            id: d.id,
-            name: d.name,
-            type: d.type,
-            size: 0,
-            lastModified: Date.now(),
-        });
-
-        const wav = generateToneWavBlob({ frequencyHz: d.freq });
-        const file = new File([wav], `${d.name}.wav`, { type: d.type, lastModified: Date.now() });
-        fileHandles.set(d.id, file);
-    }
-
-    // Make demo mode immediately playable.
-    if (queue.length === 0) {
-        queue = demos.map(d => d.id);
-        saveQueueToStorage();
-    }
-
-    saveLibraryToStorage();
-}
-
 function renderMusicPanel() {
     const libraryList = document.getElementById('musicLibraryList');
     const queueList = document.getElementById('musicQueueList');
     const libraryEmpty = document.getElementById('musicLibraryEmpty');
     const queueEmpty = document.getElementById('musicQueueEmpty');
-    const libraryCount = document.getElementById('musicLibraryCount');
-    const playlistList = document.getElementById('musicPlaylistList');
-    const playlistEmpty = document.getElementById('musicPlaylistEmpty');
-    const playlistCount = document.getElementById('musicPlaylistCount');
+    const carouselTrack = document.getElementById('musicCarouselTrack');
+    const trackTitle = document.getElementById('musicTrackTitle');
+    const trackArtist = document.getElementById('musicTrackArtist');
+    const timeElapsed = document.getElementById('musicTimeElapsed');
+    const timeRemaining = document.getElementById('musicTimeRemaining');
+    const progressFill = document.getElementById('musicProgressFill');
+    const progressThumb = document.getElementById('musicProgressThumb');
 
-    if (libraryCount) libraryCount.textContent = `${library.length} ${library.length === 1 ? 'track' : 'tracks'}`;
-
-    if (libraryList) {
-        libraryList.innerHTML = '';
-        if (library.length === 0) {
-            if (libraryEmpty) libraryList.appendChild(libraryEmpty);
+    // Update now playing display
+    if (trackTitle) {
+        if (currentQueueIndex >= 0 && currentQueueIndex < queue.length) {
+            const meta = library.find(t => t.id === queue[currentQueueIndex]);
+            trackTitle.textContent = meta?.name?.replace(/\.[^/.]+$/, '') || 'Unknown Track';
+            trackArtist.textContent = meta?.artist || 'Unknown Artist';
         } else {
+            trackTitle.textContent = 'Not Playing';
+            trackArtist.textContent = 'Select a track to begin';
+        }
+    }
+
+    // Render carousel album covers
+    if (carouselTrack) {
+        carouselTrack.innerHTML = '';
+        const tracks = queue.length > 0 ? queue : library.map(t => t.id);
+        
+        if (tracks.length === 0) {
+            // Empty state - show placeholder
+            const placeholder = document.createElement('div');
+            placeholder.className = 'music-album-cover active';
+            placeholder.innerHTML = `<div class="music-album-placeholder"><svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg></div>`;
+            carouselTrack.appendChild(placeholder);
+        } else {
+            // Show up to 5 covers centered on current
+            const activeIdx = currentQueueIndex >= 0 ? currentQueueIndex : 0;
+            const start = Math.max(0, activeIdx - 2);
+            const end = Math.min(tracks.length, activeIdx + 3);
+            
+            for (let i = start; i < end; i++) {
+                const id = tracks[i];
+                const meta = library.find(t => t.id === id);
+                const cover = document.createElement('div');
+                cover.className = 'music-album-cover' + (i === activeIdx ? ' active' : '');
+                cover.dataset.idx = i;
+                cover.innerHTML = `<div class="music-album-placeholder"><svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg></div>`;
+                cover.addEventListener('click', () => queuePlayIndex(i));
+                carouselTrack.appendChild(cover);
+            }
+        }
+    }
+
+    // Render library list
+    if (libraryList) {
+        // Keep empty state element if exists
+        const emptyEl = libraryEmpty;
+        libraryList.innerHTML = '';
+        
+        if (library.length === 0) {
+            if (emptyEl) {
+                emptyEl.style.display = '';
+                libraryList.appendChild(emptyEl);
+            }
+        } else {
+            if (emptyEl) emptyEl.style.display = 'none';
+            
             for (const t of library) {
+                const isCurrentTrack = queue[currentQueueIndex] === t.id;
                 const row = document.createElement('div');
-                row.className = 'music-row';
+                row.className = 'music-list-item' + (isCurrentTrack ? ' playing' : '');
                 row.innerHTML = `
-                    <div class="music-row-main">
-                        <div class="music-row-title">${escapeHtml(t.name || 'Unknown')}</div>
-                        <div class="music-row-meta">${escapeHtml(t.type || 'audio')}</div>
+                    <div class="album-art">
+                        <svg viewBox="0 0 24 24" fill="#666"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
                     </div>
-                    <div class="music-row-actions">
-                        <button class="music-row-btn" data-action="add" data-id="${escapeHtml(t.id)}">Queue</button>
-                        <button class="music-row-btn" data-action="play" data-id="${escapeHtml(t.id)}">Play</button>
+                    <div class="track-info">
+                        <div class="track-title">${escapeHtml(t.name?.replace(/\.[^/.]+$/, '') || 'Unknown')}</div>
+                        <div class="track-artist">${escapeHtml(t.artist || 'Unknown Artist')}</div>
                     </div>
+                    <div class="track-duration">--:--</div>
                 `;
+                row.addEventListener('click', () => {
+                    // Add to queue and play
+                    if (!queue.includes(t.id)) {
+                        queue.push(t.id);
+                        saveQueueToStorage();
+                    }
+                    const idx = queue.indexOf(t.id);
+                    queuePlayIndex(idx);
+                });
                 libraryList.appendChild(row);
             }
         }
     }
 
+    // Render queue list
     if (queueList) {
+        const emptyEl = queueEmpty;
         queueList.innerHTML = '';
+        
         if (queue.length === 0) {
-            if (queueEmpty) queueList.appendChild(queueEmpty);
+            if (emptyEl) {
+                emptyEl.style.display = '';
+                queueList.appendChild(emptyEl);
+            }
         } else {
+            if (emptyEl) emptyEl.style.display = 'none';
+            
             queue.forEach((id, idx) => {
                 const meta = library.find(t => t.id === id);
+                const isCurrentTrack = idx === currentQueueIndex;
                 const row = document.createElement('div');
-                row.className = 'music-row';
+                row.className = 'music-list-item' + (isCurrentTrack ? ' playing' : '');
                 row.innerHTML = `
-                    <div class="music-row-main">
-                        <div class="music-row-title">${escapeHtml(meta?.name || 'Missing track')}</div>
-                        <div class="music-row-meta">#${idx + 1}</div>
+                    <div class="album-art">
+                        <svg viewBox="0 0 24 24" fill="#666"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
                     </div>
-                    <div class="music-row-actions">
-                        <button class="music-row-btn" data-action="up" data-idx="${idx}">↑</button>
-                        <button class="music-row-btn" data-action="down" data-idx="${idx}">↓</button>
-                        <button class="music-row-btn" data-action="remove" data-idx="${idx}">Remove</button>
+                    <div class="track-info">
+                        <div class="track-title">${escapeHtml(meta?.name?.replace(/\.[^/.]+$/, '') || 'Unknown')}</div>
+                        <div class="track-artist">${escapeHtml(meta?.artist || 'Unknown Artist')}</div>
                     </div>
+                    <div class="track-duration">--:--</div>
                 `;
+                row.addEventListener('click', () => queuePlayIndex(idx));
                 queueList.appendChild(row);
             });
-        }
-    }
-
-    const playlistNames = Object.keys(playlists || {}).sort((a, b) => a.localeCompare(b));
-    if (playlistCount) playlistCount.textContent = `${playlistNames.length}`;
-
-    if (playlistList) {
-        playlistList.innerHTML = '';
-        if (playlistNames.length === 0) {
-            if (playlistEmpty) playlistList.appendChild(playlistEmpty);
-        } else {
-            for (const name of playlistNames) {
-                const row = document.createElement('div');
-                row.className = 'music-row';
-                const size = Array.isArray(playlists[name]) ? playlists[name].length : 0;
-                row.innerHTML = `
-                    <div class="music-row-main">
-                        <div class="music-row-title">${escapeHtml(name)}</div>
-                        <div class="music-row-meta">${size} ${size === 1 ? 'track' : 'tracks'}</div>
-                    </div>
-                    <div class="music-row-actions">
-                        <button class="music-row-btn" data-action="load" data-name="${escapeHtml(name)}">Load</button>
-                        <button class="music-row-btn" data-action="rename" data-name="${escapeHtml(name)}">Rename</button>
-                        <button class="music-row-btn" data-action="delete" data-name="${escapeHtml(name)}">Delete</button>
-                    </div>
-                `;
-                playlistList.appendChild(row);
-            }
         }
     }
 }
 
 function attachMusicPanelEvents() {
-    const addDemoBtn = document.getElementById('musicAddDemoTracks');
-    const addFilesBtn = document.getElementById('musicAddFiles');
-    const emptyAddDemoBtn = document.getElementById('musicEmptyAddDemo');
+    // New UI element IDs
+    const addFilesBtn = document.getElementById('musicAddFilesBtn');
     const emptyAddFilesBtn = document.getElementById('musicEmptyAddFiles');
     const fileInput = document.getElementById('musicFileInput');
-    const clearLibraryBtn = document.getElementById('musicClearLibrary');
-    const queueClearBtn = document.getElementById('musicQueueClear');
+    const clearQueueBtn = document.getElementById('musicClearQueue');
+    const shuffleQueueBtn = document.getElementById('musicShuffleQueue');
     const libraryList = document.getElementById('musicLibraryList');
     const queueList = document.getElementById('musicQueueList');
-    const prevBtn = document.getElementById('musicQueuePrev');
-    const nextBtn = document.getElementById('musicQueueNext');
-    const playPauseBtn = document.getElementById('musicQueuePlayPause');
-    const shuffleBtn = document.getElementById('musicQueueShuffle');
-    const relinkBtn = document.getElementById('musicRelinkFiles');
-    const playlistName = document.getElementById('musicPlaylistName');
-    const playlistSaveBtn = document.getElementById('musicPlaylistSave');
-    const playlistList = document.getElementById('musicPlaylistList');
+    
+    // Main player controls
+    const btnPlayPause = document.getElementById('musicBtnPlayPause');
+    const btnPrev = document.getElementById('musicBtnPrev');
+    const btnNext = document.getElementById('musicBtnNext');
+    const btnShuffle = document.getElementById('musicBtnShuffle');
+    const progressTrack = document.getElementById('musicProgressTrack');
+    
+    // Tab navigation
+    const tabs = document.querySelectorAll('.music-tab');
+    const panels = document.querySelectorAll('.music-tab-panel');
 
-    async function addDemoTracksAndRender() {
-        // Generate demo audio locally, seed library/queue metadata, and update UI.
-        setDemoModeEnabled(true);
-        loadLibraryFromStorage();
-        loadQueueFromStorage();
-        ensureDemoTracksSeeded();
-        renderMusicPanel();
-    }
-
-    addDemoBtn?.addEventListener('click', () => {
-        addDemoTracksAndRender();
-    });
-
-    emptyAddDemoBtn?.addEventListener('click', () => {
-        addDemoTracksAndRender();
-    });
-
+    // File input handling
     addFilesBtn?.addEventListener('click', () => fileInput?.click());
     emptyAddFilesBtn?.addEventListener('click', () => fileInput?.click());
-
-    relinkBtn?.addEventListener('click', () => fileInput?.click());
-
-    fileInput?.addEventListener('change', (e) => {
+    
+    // Tab switching
+    tabs.forEach(tab => {
+        tab.addEventListener('click', () => {
+            const targetPanel = tab.dataset.tab;
+            tabs.forEach(t => t.classList.toggle('active', t === tab));
+            panels.forEach(p => p.classList.toggle('active', p.dataset.panel === targetPanel));
+        });
+    });
+    
+    // Main player controls
+    btnPlayPause?.addEventListener('click', () => {
+        const el = ensureAudioEl();
+        if (el.paused) {
+            if (currentQueueIndex < 0 && queue.length > 0) {
+                queuePlayIndex(0);
+            } else if (currentQueueIndex < 0 && library.length > 0) {
+                // Auto-queue first library item
+                queue.push(library[0].id);
+                saveQueueToStorage();
+                queuePlayIndex(0);
+            } else {
+                el.play().catch(() => {});
+            }
+        } else {
+            el.pause();
+        }
+        updatePlayPauseIcon();
+    });
+    
+    btnPrev?.addEventListener('click', () => queuePrev());
+    btnNext?.addEventListener('click', () => queueNext());
+    
+    btnShuffle?.addEventListener('click', () => {
+        btnShuffle.classList.toggle('active');
+        // Fisher-Yates shuffle
+        for (let i = queue.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [queue[i], queue[j]] = [queue[j], queue[i]];
+        }
+        saveQueueToStorage();
+        renderMusicPanel();
+    });
+    
+    // Progress bar seeking
+    progressTrack?.addEventListener('click', (e) => {
+        const el = ensureAudioEl();
+        if (!el.duration) return;
+        const rect = progressTrack.getBoundingClientRect();
+        const pct = (e.clientX - rect.left) / rect.width;
+        el.currentTime = pct * el.duration;
+    });
+    
+    // Queue actions
+    clearQueueBtn?.addEventListener('click', () => {
+        queue = [];
+        saveQueueToStorage();
+        currentQueueIndex = -1;
+        stopLocal();
+        renderMusicPanel();
+    });
+    
+    fileInput?.addEventListener('change', async (e) => {
         const files = Array.from(e.target.files || []);
         if (files.length === 0) return;
 
         for (const f of files) {
             const id = trackIdForFile(f);
             fileHandles.set(id, f);
+            // Persist file blob
+            await saveFileToDB(id, f);
 
             if (!library.some(t => t.id === id)) {
                 library.push({
@@ -508,36 +749,28 @@ function attachMusicPanelEvents() {
         e.target.value = '';
     });
 
-    clearLibraryBtn?.addEventListener('click', () => {
+    clearLibraryBtn?.addEventListener('click', async () => {
         library = [];
         queue = [];
         playlists = {};
         fileHandles.clear();
+        
+        // Clear IndexedDB
+        try {
+            const db = await openDB();
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            tx.objectStore(STORE_NAME).clear();
+        } catch (e) {
+            console.error('Failed to clear DB:', e);
+        }
+
         saveLibraryToStorage();
         saveQueueToStorage();
         savePlaylistsToStorage();
         stopLocal();
         renderMusicPanel();
     });
-
-    queueClearBtn?.addEventListener('click', () => {
-        queue = [];
-        saveQueueToStorage();
-        currentQueueIndex = -1;
-        renderMusicPanel();
-    });
-
-    shuffleBtn?.addEventListener('click', () => {
-        // Fisher-Yates shuffle
-        for (let i = queue.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            const tmp = queue[i];
-            queue[i] = queue[j];
-            queue[j] = tmp;
-        }
-        saveQueueToStorage();
-        renderMusicPanel();
-    });
+}
 
     playlistSaveBtn?.addEventListener('click', () => {
         const name = (playlistName?.value || '').trim();
@@ -674,8 +907,8 @@ function queuePlayIndex(idx) {
     if (!file) {
         // The metadata exists but the user hasn't selected the file this session.
         // We can't play it; show a gentle hint.
-        const metaEl = document.getElementById('musicNowPlayingMeta');
-        if (metaEl) metaEl.textContent = 'Select the file again (not uploaded)';
+        const artistEl = document.getElementById('musicTrackArtist');
+        if (artistEl) artistEl.textContent = 'Select the file again (not uploaded)';
         setLocalPlaying(false);
         return;
     }
@@ -720,48 +953,44 @@ function queueNext() {
 
 function stopLocal() {
     if (!audioEl) return;
-    audioEl.pause();
-    audioEl.currentTime = 0;
+    try {
+        audioEl.pause();
+    } catch {
+        // Ignore
+    }
+    try {
+        audioEl.currentTime = 0;
+    } catch {
+        // Ignore
+    }
+
+    // Fully detach the source so audio can't keep playing in weird states.
+    try {
+        if (audioEl.dataset.objectUrl) {
+            URL.revokeObjectURL(audioEl.dataset.objectUrl);
+            delete audioEl.dataset.objectUrl;
+        }
+        audioEl.removeAttribute('src');
+        audioEl.load();
+    } catch {
+        // Ignore
+    }
     setLocalPlaying(false);
     stopProgressLoop();
 }
 
-function initLocalLibraryQueue() {
+/**
+ * (Re-)initialize the local library/queue UI. Call when opening the Music flyout.
+ */
+export function initLocalLibraryQueue() {
     // Only initialize if the panel exists.
     if (!document.getElementById('musicPanel')) return;
-    loadDemoModeFromStorage();
     loadLibraryFromStorage();
     loadQueueFromStorage();
     loadPlaylistsFromStorage();
     loadSettingsFromStorage();
-    ensureDemoTracksSeeded();
     attachMusicPanelEvents();
     renderMusicPanel();
-}
-
-// For Playwright + debugging: window.__felixMusicDemo(true)
-// Keep it small, deterministic, and browser-only.
-if (typeof window !== 'undefined') {
-    window.__felixMusicDemo = async (enabled = true) => {
-        setDemoModeEnabled(enabled);
-        loadDemoModeFromStorage();
-        loadLibraryFromStorage();
-        loadQueueFromStorage();
-        ensureDemoTracksSeeded();
-        renderMusicPanel();
-        await new Promise(resolve => requestAnimationFrame(resolve));
-        return { enabled: demoModeEnabled, libraryCount: library.length, queueCount: queue.length };
-    };
-
-    window.__felixMusicDebugSnapshot = () => {
-        return {
-            demoModeEnabled,
-            libraryCount: Array.isArray(library) ? library.length : 0,
-            queueCount: Array.isArray(queue) ? queue.length : 0,
-            firstLibraryName: Array.isArray(library) && library[0] ? library[0].name : null,
-            currentQueueIndex,
-        };
-    };
 }
 
 /**
@@ -777,6 +1006,18 @@ export function initMusicPlayer(wsSend) {
         console.warn('Music player element not found');
         return;
     }
+
+    // One-time migration from pre-rename storage/DB keys.
+    migrateLegacyLocalStorage();
+    migrateLegacyIndexedDB();
+
+    // Load persisted local state early so mini-player controls can operate local playback
+    // even if the Music panel hasn't been opened yet.
+    loadLibraryFromStorage();
+    loadQueueFromStorage();
+    loadPlaylistsFromStorage();
+    loadSettingsFromStorage();
+    loadFilesFromDB();
     
     // Setup event listeners
     setupEventListeners();
@@ -784,54 +1025,23 @@ export function initMusicPlayer(wsSend) {
     // Init the browser-local library + queue UI
     initLocalLibraryQueue();
     
+    // Expose for app.module.js to call when re-opening the music flyout
+    if (typeof window !== 'undefined') {
+        window.initLocalLibraryQueue = initLocalLibraryQueue;
+    }
+    
     console.log('Music player initialized');
 }
 
 /**
- * Setup event listeners for music controls
+ * Setup event listeners for music controls (server playback fallback)
+ * Note: The main music panel controls are handled in attachMusicPanelEvents()
  */
 function setupEventListeners() {
-    // Play/Pause button
-    const playPauseBtn = document.getElementById('musicPlayPause');
-    playPauseBtn?.addEventListener('click', () => {
-        if (isPlaying) {
-            sendMusicCommand('music_pause');
-        } else {
-            sendMusicCommand('music_play');
-        }
-    });
-    
-    // Previous button
-    const prevBtn = document.getElementById('musicPrev');
-    prevBtn?.addEventListener('click', () => {
-        sendMusicCommand('music_previous');
-    });
-    
-    // Next button
-    const nextBtn = document.getElementById('musicNext');
-    nextBtn?.addEventListener('click', () => {
-        sendMusicCommand('music_next');
-    });
-    
-    // Volume slider
-    const volumeSlider = document.getElementById('musicVolumeSlider');
-    volumeSlider?.addEventListener('input', (e) => {
-        const volume = parseInt(e.target.value);
-        setVolume(volume);
-    });
-    
-    // Mute button
-    const muteBtn = document.getElementById('musicMute');
-    muteBtn?.addEventListener('click', () => {
-        toggleMute();
-    });
-    
-    // Close button
-    const closeBtn = document.getElementById('musicClose');
-    closeBtn?.addEventListener('click', () => {
-        hidePlayer();
-        sendMusicCommand('music_stop');
-    });
+    // The new music panel uses different element IDs and its controls 
+    // are set up in attachMusicPanelEvents(). This function is kept for
+    // compatibility but the elements no longer exist in the new UI.
+    // The logic is now integrated into attachMusicPanelEvents().
 }
 
 /**
@@ -841,6 +1051,12 @@ function sendMusicCommand(command, params = {}) {
     if (!sendMessage) {
         console.warn('WebSocket not connected');
         return;
+    }
+
+    // Defensive: if the UI asks to stop, also hard-stop any local audio
+    // so the user never gets stuck with unstoppable sound.
+    if (command === 'music_stop') {
+        stopLocal();
     }
     
     sendMessage({
@@ -858,24 +1074,20 @@ export function updateMusicState(state) {
     if (!state) return;
     
     const wasPlaying = isPlaying;
-    // Server sends MPD state as "play" | "pause" | "stop".
-    // Older paths/tools may send booleans instead.
-    if (typeof state.state === 'string') {
-        isPlaying = state.state === 'play';
-    } else if (typeof state.is_playing === 'boolean') {
-        isPlaying = state.is_playing;
+    isPlaying = state.state === 'play';
+
+    // If the server says we're stopped, make sure any browser-local playback
+    // is also stopped (demo/local queue can otherwise keep playing).
+    if (state.state === 'stop') {
+        stopLocal();
     }
     
     // Update track info
-    const trackTitle = state.title ?? state.current_track ?? null;
-    const trackArtist = state.artist ?? null;
-    const trackFile = state.file ?? null;
-
-    if (trackTitle || trackFile || trackArtist) {
-        currentTrack.title = trackTitle || extractFilename(trackFile) || 'Unknown Track';
-        currentTrack.artist = trackArtist || '—';
-        currentTrack.elapsed = state.elapsed ?? 0;
-        currentTrack.duration = state.duration ?? 0;
+    if (state.title || state.file) {
+        currentTrack.title = state.title || extractFilename(state.file) || 'Unknown Track';
+        currentTrack.artist = state.artist || '—';
+        currentTrack.elapsed = state.elapsed || 0;
+        currentTrack.duration = state.duration || 0;
     }
     
     // Update volume (unless ducked)
@@ -888,8 +1100,7 @@ export function updateMusicState(state) {
     updatePlayerUI();
     
     // Show/hide player based on state
-    const isPauseState = state.state === 'pause' || state.is_paused === true;
-    if (isPlaying || isPauseState) {
+    if (isPlaying || state.state === 'pause') {
         showPlayer();
     }
     
@@ -924,25 +1135,28 @@ function extractFilename(path) {
  * Update the player UI elements
  */
 function updatePlayerUI() {
-    // Update title and artist
-    const titleEl = document.getElementById('musicTitle');
-    const artistEl = document.getElementById('musicArtist');
+    // Update title and artist (new music panel IDs)
+    const titleEl = document.getElementById('musicTrackTitle');
+    const artistEl = document.getElementById('musicTrackArtist');
     if (titleEl) titleEl.textContent = currentTrack.title;
     if (artistEl) artistEl.textContent = currentTrack.artist;
     
-    // Update play/pause button
-    const playIcon = musicPlayerEl?.querySelector('.play-icon');
-    const pauseIcon = musicPlayerEl?.querySelector('.pause-icon');
-    if (playIcon && pauseIcon) {
-        playIcon.style.display = isPlaying ? 'none' : 'block';
-        pauseIcon.style.display = isPlaying ? 'block' : 'none';
+    // Update play/pause button icon
+    updatePlayPauseIcon();
+    
+    // Update progress bar (new music panel IDs)
+    const progressFill = document.getElementById('musicProgressFill');
+    if (progressFill && currentTrack.duration > 0) {
+        const progress = (currentTrack.elapsed / currentTrack.duration) * 100;
+        progressFill.style.width = `${progress}%`;
     }
     
-    // Update progress bar
-    const progressBar = document.getElementById('musicProgressBar');
-    if (progressBar && currentTrack.duration > 0) {
-        const progress = (currentTrack.elapsed / currentTrack.duration) * 100;
-        progressBar.style.width = `${progress}%`;
+    // Update time displays
+    const elapsedEl = document.getElementById('musicTimeElapsed');
+    const remainingEl = document.getElementById('musicTimeRemaining');
+    if (elapsedEl) elapsedEl.textContent = formatTime(currentTrack.elapsed);
+    if (remainingEl && currentTrack.duration > 0) {
+        remainingEl.textContent = '-' + formatTime(currentTrack.duration - currentTrack.elapsed);
     }
     
     // Update paused class for animations
@@ -974,7 +1188,15 @@ function updateVolumeUI(volume) {
  */
 function setVolume(volume) {
     currentVolume = volume;
-    sendMusicCommand('music_volume', { level: volume });
+    // Always apply to browser-local playback.
+    if (audioEl) {
+        audioEl.volume = Math.max(0, Math.min(1, (currentVolume || 0) / 100));
+    }
+
+    // Only forward to server when we're in server/MPD mode.
+    if (shouldUseServerPlayback()) {
+        sendMusicCommand('music_volume', { level: volume });
+    }
     updateVolumeUI(volume);
     
     // Update muted state
@@ -1020,7 +1242,7 @@ export function hidePlayer() {
 }
 
 /**
- * Duck the music volume (when Felix is speaking)
+ * Duck the music volume (when Domino is speaking)
  * @param {number} duckLevel - Volume level to duck to (0-100)
  */
 export function duckVolume(duckLevel = 20) {
@@ -1029,8 +1251,15 @@ export function duckVolume(duckLevel = 20) {
     isDucked = true;
     previousVolume = currentVolume;
     
-    // Send duck command
-    sendMusicCommand('music_volume', { level: duckLevel });
+    // Apply local duck immediately.
+    if (audioEl) {
+        audioEl.volume = Math.max(0, Math.min(1, duckLevel / 100));
+    }
+
+    // Also send duck to server if in server/MPD mode.
+    if (shouldUseServerPlayback()) {
+        sendMusicCommand('music_volume', { level: duckLevel });
+    }
     
     // Update UI to show ducked state
     if (musicPlayerEl) {
@@ -1048,8 +1277,15 @@ export function restoreVolume() {
     
     isDucked = false;
     
-    // Restore previous volume
-    sendMusicCommand('music_volume', { level: previousVolume });
+    // Restore local volume.
+    if (audioEl) {
+        audioEl.volume = Math.max(0, Math.min(1, (previousVolume || 0) / 100));
+    }
+
+    // Restore server volume if in server/MPD mode.
+    if (shouldUseServerPlayback()) {
+        sendMusicCommand('music_volume', { level: previousVolume });
+    }
     
     // Remove ducked state
     if (musicPlayerEl) {
@@ -1099,6 +1335,9 @@ export function startStatusPolling(interval = 5000) {
     if (pollInterval) return;
     
     pollInterval = setInterval(() => {
+        // Only poll server/MPD state when we're using server playback.
+        // The browser-local player updates UI directly and doesn't need polling.
+        if (!shouldUseServerPlayback()) return;
         if (isPlaying || !musicPlayerEl?.classList.contains('hidden')) {
             sendMusicCommand('music_now_playing');
         }

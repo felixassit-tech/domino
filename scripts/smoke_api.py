@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Felix brag-ready API smoke checks.
+"""Domino brag-ready API smoke checks.
 
 Design goals:
 - Non-destructive: doesn't start/stop the server.
@@ -11,9 +11,12 @@ Usage:
   python scripts/smoke_api.py
 
 Environment:
-  FELIX_BASE_URL  Base URL (default: http://localhost:8000)
-  FELIX_COOKIE    Cookie header value fragment (optional), e.g. "felix_session=..."
+    DOMINO_BASE_URL  Base URL (default: http://localhost:8000)
+    DOMINO_COOKIE    Cookie header value fragment (optional), e.g. "domino_session=..."
                  If provided, endpoints requiring auth should succeed.
+
+Legacy env vars:
+    FELIX_BASE_URL, FELIX_COOKIE, FELIX_SMOKE_OUT are still accepted.
 """
 
 from __future__ import annotations
@@ -28,10 +31,11 @@ from dataclasses import dataclass
 from typing import Optional, Tuple
 
 
-DEFAULT_BASE_URL = os.environ.get("FELIX_BASE_URL", "http://localhost:8000").rstrip("/")
+DEFAULT_BASE_URL = os.environ.get("DOMINO_BASE_URL") or os.environ.get("FELIX_BASE_URL", "http://localhost:8000")
+DEFAULT_BASE_URL = DEFAULT_BASE_URL.rstrip("/")
 # Optional cookie supplied by the caller (e.g. copied from browser devtools)
-COOKIE_FRAGMENT = os.environ.get("FELIX_COOKIE", "").strip()
-OUT_DIR = os.environ.get("FELIX_SMOKE_OUT", "/tmp")
+COOKIE_FRAGMENT = (os.environ.get("DOMINO_COOKIE") or os.environ.get("FELIX_COOKIE", "")).strip()
+OUT_DIR = os.environ.get("DOMINO_SMOKE_OUT") or os.environ.get("FELIX_SMOKE_OUT", "/tmp")
 
 
 @dataclass
@@ -52,7 +56,7 @@ def _request(
 ) -> HttpResult:
     url = f"{DEFAULT_BASE_URL}{path}"
     headers = {
-        "User-Agent": "felix-smoke/1.0",
+        "User-Agent": "domino-smoke/1.0",
     }
     if content_type:
         headers["Content-Type"] = content_type
@@ -91,15 +95,21 @@ def _extract_set_cookie(headers: dict) -> str:
 
 
 def _cookie_fragment_from_set_cookie(set_cookie_value: str) -> str:
-    """Parse Set-Cookie and return a Cookie header fragment 'felix_session=...'"""
+    """Parse Set-Cookie and return a Cookie header fragment.
+
+    Prefers `domino_session` but accepts legacy `felix_session`.
+    """
     if not set_cookie_value:
         return ""
     c = SimpleCookie()
     c.load(set_cookie_value)
-    if "felix_session" not in c:
-        return ""
-    morsel = c["felix_session"]
-    return f"felix_session={morsel.value}"
+    if "domino_session" in c:
+        morsel = c["domino_session"]
+        return f"domino_session={morsel.value}"
+    if "felix_session" in c:
+        morsel = c["felix_session"]
+        return f"felix_session={morsel.value}"
+    return ""
 
 
 def _login(username: str, password: str) -> Tuple[bool, str]:
@@ -108,7 +118,7 @@ def _login(username: str, password: str) -> Tuple[bool, str]:
 
     payload = json.dumps({"username": username, "password": password}).encode("utf-8")
     r = _request("POST", "/api/auth/login", body=payload, content_type="application/json")
-    _write(os.path.join(OUT_DIR, "felix-smoke.login.response.json"), r.body)
+    _write(os.path.join(OUT_DIR, "domino-smoke.login.response.json"), r.body)
 
     if r.status != 200:
         # Try to surface server detail if present
@@ -123,7 +133,7 @@ def _login(username: str, password: str) -> Tuple[bool, str]:
     set_cookie = _extract_set_cookie(r.headers)
     cookie_fragment = _cookie_fragment_from_set_cookie(set_cookie)
     if not cookie_fragment:
-        return False, "login ok but no felix_session cookie set"
+        return False, "login ok but no domino_session cookie set"
 
     COOKIE_FRAGMENT = cookie_fragment
     return True, "cookie acquired"
@@ -153,11 +163,19 @@ def check(name: str, fn) -> Tuple[bool, str]:
 def main() -> int:
     global DEFAULT_BASE_URL, COOKIE_FRAGMENT
 
-    parser = argparse.ArgumentParser(description="Felix brag-ready API smoke checks")
+    parser = argparse.ArgumentParser(description="Domino brag-ready API smoke checks")
     parser.add_argument("--base", default=DEFAULT_BASE_URL, help="Base URL (default: %(default)s)")
-    parser.add_argument("--cookie", default=COOKIE_FRAGMENT, help="Cookie fragment, e.g. 'felix_session=...'")
-    parser.add_argument("--login", default=os.environ.get("FELIX_LOGIN_USER", ""), help="Username to login with")
-    parser.add_argument("--password", default=os.environ.get("FELIX_LOGIN_PASS", ""), help="Password to login with")
+    parser.add_argument("--cookie", default=COOKIE_FRAGMENT, help="Cookie fragment, e.g. 'domino_session=...'")
+    parser.add_argument(
+        "--login",
+        default=os.environ.get("DOMINO_LOGIN_USER", "") or os.environ.get("FELIX_LOGIN_USER", ""),
+        help="Username to login with",
+    )
+    parser.add_argument(
+        "--password",
+        default=os.environ.get("DOMINO_LOGIN_PASS", "") or os.environ.get("FELIX_LOGIN_PASS", ""),
+        help="Password to login with",
+    )
     args = parser.parse_args()
 
     # Apply CLI overrides
@@ -173,7 +191,7 @@ def main() -> int:
             # Can't proceed with authed checks; still run public check(s)
             print("(Continuing with unauthenticated checks.)")
 
-    print("Felix API smoke")
+    print("Domino API smoke")
     _print_kv("base", DEFAULT_BASE_URL)
     _print_kv("cookie", "present" if bool(COOKIE_FRAGMENT) else "absent")
     _print_kv("out", OUT_DIR)
@@ -183,7 +201,7 @@ def main() -> int:
 
     def voices() -> Tuple[bool, str]:
         r = _request("GET", "/api/voices")
-        _write(os.path.join(OUT_DIR, "felix-smoke.voices.json"), r.body)
+        _write(os.path.join(OUT_DIR, "domino-smoke.voices.json"), r.body)
         if r.status != 200:
             return False, f"status={r.status}"
         try:
@@ -193,11 +211,11 @@ def main() -> int:
         voices = data.get("voices")
         if not isinstance(voices, list) or len(voices) == 0:
             return False, "no voices returned"
-        return True, f"voices={len(voices)} (saved felix-smoke.voices.json)"
+        return True, f"voices={len(voices)} (saved domino-smoke.voices.json)"
 
     def tts_settings_get() -> Tuple[bool, str]:
         r = _request("GET", "/api/tts/settings")
-        _write(os.path.join(OUT_DIR, "felix-smoke.tts-settings.get.json"), r.body)
+        _write(os.path.join(OUT_DIR, "domino-smoke.tts-settings.get.json"), r.body)
 
         # If auth is enabled and we have no cookie, 401 is expected and should count as PASS.
         if not COOKIE_FRAGMENT and r.status == 401:
@@ -210,7 +228,7 @@ def main() -> int:
     def tts_preview() -> Tuple[bool, str]:
         payload = json.dumps(
             {
-                "text": "Felix smoke test. This is a preview.",
+                "text": "Domino smoke test. This is a preview.",
                 "voice": "amy",
                 "speed": 1.0,
             }
@@ -225,14 +243,14 @@ def main() -> int:
         ct = (r.headers.get("Content-Type") or r.headers.get("content-type") or "").lower()
         if "audio/wav" not in ct and "audio/x-wav" not in ct and "wav" not in ct:
             # Still save for inspection
-            _write(os.path.join(OUT_DIR, "felix-smoke.preview.bin"), r.body)
+            _write(os.path.join(OUT_DIR, "domino-smoke.preview.bin"), r.body)
             return False, f"unexpected content-type={ct or 'missing'}"
 
-        wav_path = os.path.join(OUT_DIR, "felix-smoke.preview.wav")
+        wav_path = os.path.join(OUT_DIR, "domino-smoke.preview.wav")
         _write(wav_path, r.body)
         if len(r.body) < 64:
             return False, "wav too small"
-        return True, f"wav={len(r.body)} bytes (saved felix-smoke.preview.wav)"
+        return True, f"wav={len(r.body)} bytes (saved domino-smoke.preview.wav)"
 
     results.append(check("GET /api/voices", voices))
     results.append(check("GET /api/tts/settings", tts_settings_get))

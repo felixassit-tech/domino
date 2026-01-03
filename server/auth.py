@@ -1,7 +1,9 @@
-"""
-Simple Authentication System for Felix Voice Agent
-Suitable for local network with ~dozen users.
-Uses bcrypt for password hashing and JWT-like tokens.
+"""domino.server.auth
+
+Simple authentication system for Domino.
+
+Back-compat note: we still accept the legacy cookie name `felix_session` so that
+older clients/saved browser sessions continue to work.
 """
 import json
 import hashlib
@@ -116,6 +118,17 @@ class AuthManager:
             session_token = self._create_session(username, ip_address)
             session = self._sessions[session_token]
         remaining = max(0, int(session.expires_at - time.time()))
+        # Primary cookie name going forward.
+        response.set_cookie(
+            key="domino_session",
+            value=session_token,
+            max_age=remaining or TOKEN_EXPIRY_HOURS * 3600,
+            httponly=True,
+            samesite="lax",
+            secure=False,
+            path="/"
+        )
+        # Legacy cookie name (for old clients). Remove once fully migrated.
         response.set_cookie(
             key="felix_session",
             value=session_token,
@@ -130,7 +143,7 @@ class AuthManager:
 
     def get_session_from_cookie(self, request: Request) -> Optional[AuthSession]:
         """Retrieve a session from the HTTP cookie."""
-        token = request.cookies.get("felix_session")
+        token = request.cookies.get("domino_session") or request.cookies.get("felix_session")
         if not token:
             return None
         if not self.validate_token(token):

@@ -4,15 +4,15 @@
 //   npx playwright test tests/phase_calendar.spec.js
 //
 // Assumptions:
-// - Felix server running at http://127.0.0.1:8000
+// - Domino server running at http://127.0.0.1:8000
 // - Auth enabled and login modal present
 // - Credentials: admin / felix2024
 
 import { test, expect } from '@playwright/test';
 
-const BASE_URL = process.env.FELIX_BASE_URL || 'http://127.0.0.1:8000';
-const USERNAME = process.env.FELIX_USERNAME || 'admin';
-const PASSWORD = process.env.FELIX_PASSWORD || 'felix2024';
+const BASE_URL = process.env.DOMINO_BASE_URL || process.env.FELIX_BASE_URL || 'http://127.0.0.1:8000';
+const USERNAME = process.env.DOMINO_USERNAME || process.env.FELIX_USERNAME || 'admin';
+const PASSWORD = process.env.DOMINO_PASSWORD || process.env.FELIX_PASSWORD || 'felix2024';
 
 async function ensureLoggedIn(page) {
   // Deterministic auth: log in via API, then plant token into localStorage before app boot.
@@ -26,7 +26,7 @@ async function ensureLoggedIn(page) {
 
   await page.addInitScript((t) => {
     try {
-      localStorage.setItem('felixAuthToken', t);
+      localStorage.setItem('dominoAuthToken', t);
     } catch {
       // ignore
     }
@@ -36,7 +36,7 @@ async function ensureLoggedIn(page) {
 
   const getAuthHeader = async () => {
     try {
-      const token = await page.evaluate(() => localStorage.getItem('felixAuthToken'));
+      const token = await page.evaluate(() => localStorage.getItem('dominoAuthToken'));
       if (!token) return {};
       return { Authorization: `Bearer ${token}` };
     } catch {
@@ -45,7 +45,7 @@ async function ensureLoggedIn(page) {
   };
 
   const isAuthenticated = async () => {
-    // Felix frontend auth uses localStorage('felixAuthToken') and sends it as Bearer.
+    // Frontend auth uses localStorage('dominoAuthToken') and sends it as Bearer.
     // Use the same mechanism here; otherwise page.request won't see cookie-less auth.
     const headers = await getAuthHeader();
     const r = await page.request.get(`${BASE_URL}/api/calendar`, { headers });

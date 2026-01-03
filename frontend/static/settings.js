@@ -16,9 +16,23 @@ const DEFAULT_SETTINGS = {
     // Voice
     voice: 'amy',
     model: 'llama3.2',
+
+    // TTS
+    ttsEngine: 'piper', // piper | clone
+    emitEmotionTags: false,
+    cloneSpeakerWav: '',
+
+    // Listening
+    wakeWordEnabled: false,
+    wakeWord: 'felix',
+
+    // Barge-in
+    bargeInEnabled: true,
+    bargeInThreshold: 0.5,
+    bargeInMinSpeechMs: 150,
     
     // Backend
-    llmBackend: 'ollama',  // ollama, lmstudio, openai, openrouter
+    llmBackend: 'lmstudio',  // ollama, lmstudio, openai, openrouter
     ollamaUrl: 'http://localhost:11434',
     lmstudioUrl: 'http://localhost:1234',
     openaiUrl: 'https://api.openai.com',
@@ -39,10 +53,14 @@ const DEFAULT_SETTINGS = {
 
 // Valid options for validation
 const VALID_OPTIONS = {
-    theme: ['midnight', 'redroom', 'pink', 'babyblue', 'teal', 'emerald', 'sunset', 'cyberpunk', 'ocean', 'rose'],
-    voice: ['amy', 'lessac', 'ryan'],
+    theme: ['midnight', 'redroom', 'pink', 'babyblue', 'teal', 'emerald', 'sunset', 'cyberpunk', 'ocean', 'rose', 'tahoe-light', 'tahoe-dark'],
     llmBackend: ['ollama', 'lmstudio', 'openai', 'openrouter'],
+    ttsEngine: ['piper', 'clone'],
 };
+
+// Voice options are now dynamic. Start with built-ins, then allow runtime updates
+// from the backend (/api/voices) and disk discovery.
+let VALID_VOICES = ['amy', 'lessac', 'ryan'];
 
 const VALID_STATUS_OVERRIDE = [null, 'good', 'warn', 'bad', 'off'];
 
@@ -50,6 +68,78 @@ const STORAGE_KEY = 'voiceAgentSettings';
 
 // Current settings (in memory)
 let currentSettings = { ...DEFAULT_SETTINGS };
+
+// Update the list of valid voices at runtime (from /api/voices or disk discovery).
+// If the current voice is no longer valid, fallback to the first available.
+export function setAvailableVoices(voices) {
+    if (!Array.isArray(voices) || voices.length === 0) return VALID_VOICES;
+    const deduped = Array.from(new Set(voices.filter(Boolean)));
+    if (deduped.length === 0) return VALID_VOICES;
+    VALID_VOICES = deduped;
+
+    // Re-validate and persist current settings with the new voice list.
+    currentSettings = validateSettings(currentSettings);
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(currentSettings));
+    } catch (e) {
+        console.error('Failed to persist settings after voice update:', e);
+    }
+    return VALID_VOICES;
+}
+
+export function getValidVoices() {
+    return [...VALID_VOICES];
+}
+
+// ========================================
+// Backend Settings Sync
+// ========================================
+
+/**
+ * Sync settings with the server (load from backend if authenticated)
+ * Call this after login or on page load when authenticated
+ */
+export async function syncSettingsFromServer() {
+    try {
+        const response = await fetch('/api/auth/settings', {
+            credentials: 'include'  // Include cookies for session auth
+        });
+        if (response.ok) {
+            const data = await response.json();
+            if (data.settings && Object.keys(data.settings).length > 0) {
+                // Merge server settings with local (server takes priority)
+                currentSettings = validateSettings({ ...currentSettings, ...data.settings });
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(currentSettings));
+                console.log('[Settings] Synced from server');
+                return true;
+            }
+        }
+    } catch (e) {
+        console.warn('[Settings] Failed to sync from server:', e);
+    }
+    return false;
+}
+
+/**
+ * Save settings to the server (call after local save when authenticated)
+ */
+export async function syncSettingsToServer() {
+    try {
+        const response = await fetch('/api/auth/settings', {
+            method: 'PUT',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ settings: currentSettings })
+        });
+        if (response.ok) {
+            console.log('[Settings] Saved to server');
+            return true;
+        }
+    } catch (e) {
+        console.warn('[Settings] Failed to save to server:', e);
+    }
+    return false;
+}
 
 /**
  * Load settings from localStorage
@@ -71,13 +161,18 @@ export function loadSettings() {
 }
 
 /**
- * Save all settings to localStorage
+ * Save all settings to localStorage AND sync to server
  * @param {object} settings - Settings object to save
+ * @param {boolean} syncToServer - Whether to sync to server (default: true)
  */
-export function saveSettings(settings) {
+export function saveSettings(settings, syncToServer = true) {
     currentSettings = validateSettings({ ...currentSettings, ...settings });
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(currentSettings));
+        // Also sync to server if authenticated (fire and forget)
+        if (syncToServer) {
+            syncSettingsToServer().catch(() => {});
+        }
     } catch (e) {
         console.error('Failed to save settings:', e);
     }
@@ -134,14 +229,24 @@ function validateSettings(settings) {
         validated.theme = DEFAULT_SETTINGS.theme;
     }
     
-    // Validate voice
-    if (!VALID_OPTIONS.voice.includes(validated.voice)) {
-        validated.voice = DEFAULT_SETTINGS.voice;
+    // Validate voice against dynamic list; fallback to first available or default
+    if (!VALID_VOICES.includes(validated.voice)) {
+        validated.voice = VALID_VOICES[0] || DEFAULT_SETTINGS.voice;
     }
     
     // Validate LLM backend
     if (!VALID_OPTIONS.llmBackend.includes(validated.llmBackend)) {
         validated.llmBackend = DEFAULT_SETTINGS.llmBackend;
+    }
+
+    // Validate TTS engine
+    if (!VALID_OPTIONS.ttsEngine.includes(validated.ttsEngine)) {
+        validated.ttsEngine = DEFAULT_SETTINGS.ttsEngine;
+    }
+
+    // Clone speaker wav path (server-provided; keep as string)
+    if (typeof validated.cloneSpeakerWav !== 'string') {
+        validated.cloneSpeakerWav = DEFAULT_SETTINGS.cloneSpeakerWav;
     }
     
     // Validate URLs (basic check)
@@ -159,6 +264,21 @@ function validateSettings(settings) {
     validated.volume = Math.min(100, Math.max(0, Number(validated.volume) || DEFAULT_SETTINGS.volume));
     validated.voiceSpeed = Math.min(200, Math.max(50, Number(validated.voiceSpeed) || DEFAULT_SETTINGS.voiceSpeed));
 
+    {
+        const thr = Number(validated.bargeInThreshold);
+        validated.bargeInThreshold = Math.min(
+            1,
+            Math.max(0, Number.isFinite(thr) ? thr : DEFAULT_SETTINGS.bargeInThreshold)
+        );
+
+        // Keep this conservative: too low can be jittery, too high can miss speech.
+        const ms = parseInt(validated.bargeInMinSpeechMs, 10);
+        validated.bargeInMinSpeechMs = Math.min(
+            2000,
+            Math.max(50, Number.isFinite(ms) ? ms : DEFAULT_SETTINGS.bargeInMinSpeechMs)
+        );
+    }
+
     // Status overrides
     if (!VALID_STATUS_OVERRIDE.includes(validated.statusOverrideChat)) {
         validated.statusOverrideChat = DEFAULT_SETTINGS.statusOverrideChat;
@@ -175,6 +295,14 @@ function validateSettings(settings) {
     validated.showTimestamps = Boolean(validated.showTimestamps);
     validated.showPromptFeedback = Boolean(validated.showPromptFeedback);
     validated.reducedMotion = Boolean(validated.reducedMotion);
+    validated.emitEmotionTags = Boolean(validated.emitEmotionTags);
+
+    validated.wakeWordEnabled = Boolean(validated.wakeWordEnabled);
+    validated.wakeWord = (typeof validated.wakeWord === 'string' && validated.wakeWord.trim())
+        ? validated.wakeWord.trim()
+        : DEFAULT_SETTINGS.wakeWord;
+
+    validated.bargeInEnabled = (validated.bargeInEnabled === false) ? false : true;
     
     return validated;
 }
@@ -200,10 +328,8 @@ export function getVoiceSpeedMultiplier() {
  */
 export const THEMES = VALID_OPTIONS.theme;
 
-/**
- * Export valid voices
- */
-export const VOICES = VALID_OPTIONS.voice;
+// Export dynamic voices helper (legacy compatibility)
+export const VOICES = () => [...VALID_VOICES];
 
 /**
  * Export valid LLM backends

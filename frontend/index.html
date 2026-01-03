@@ -18,10 +18,35 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css?v=19">
+    <link rel="stylesheet" href="/static/style.css?v=25">
 </head>
 <body>
-    <div class="app-container">
+    <div class="app-container" id="appContainer">
+        <!-- History Sidebar (for 3-column layout) -->
+        <aside class="history-sidebar" id="historySidebar">
+            <div class="sidebar-header">
+                <h3>Conversations</h3>
+                <button class="sidebar-btn" id="newConversationBtn" title="New Conversation">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                        <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>
+                    </svg>
+                </button>
+            </div>
+            <div class="conversation-list" id="conversationList">
+                <!-- Conversation items will be populated dynamically -->
+                <div class="conversation-item active">
+                    <div class="avatar">
+                        <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-14h2v6h-2zm0 8h2v2h-2z"/></svg>
+                    </div>
+                    <div class="conversation-info">
+                        <div class="conversation-title">New Chat</div>
+                        <div class="conversation-preview">Start a conversation...</div>
+                    </div>
+                    <div class="conversation-meta">Now</div>
+                </div>
+            </div>
+        </aside>
+        
         <!-- Main Content Area -->
         <div class="main-content" id="mainContent">
             <!-- Header -->
@@ -215,88 +240,124 @@
                         </div>
                     </div>
 
-                    <!-- Music Panel (library + queue; browser playback only; no uploads) -->
+                    <!-- Music Panel - Immersive Album Art Experience -->
                     <div class="music-panel hidden" id="musicPanel">
-                        <div class="music-panel-inner">
-                            <div class="music-panel-header">
-                                <h3>Music</h3>
-                                <div class="music-panel-actions">
-                                    <button id="musicAddDemoTracks" title="Load a couple demo tracks (generated locally, no uploads)">Add demo tracks</button>
-                                    <button id="musicAddFiles" title="Add local files (stays on this device)">Add files</button>
-                                    <button id="musicRelinkFiles" title="Re-select files so missing library items can play">Relink</button>
-                                    <button id="musicClearLibrary" title="Remove all items from library">Clear library</button>
+                        <div class="music-player-fullscreen">
+                            <!-- Album Carousel -->
+                            <div class="music-carousel" id="musicCarousel">
+                                <div class="music-carousel-track" id="musicCarouselTrack">
+                                    <!-- Album covers dynamically populated -->
+                                </div>
+                                <div class="music-carousel-reflection"></div>
+                            </div>
+                            
+                            <!-- Now Playing Info -->
+                            <div class="music-now-playing">
+                                <div class="music-track-info">
+                                    <div class="music-track-title" id="musicTrackTitle">Not Playing</div>
+                                    <div class="music-track-artist" id="musicTrackArtist">Select a track to begin</div>
+                                </div>
+                                
+                                <!-- Progress Bar -->
+                                <div class="music-progress-container">
+                                    <span class="music-time" id="musicTimeElapsed">0:00</span>
+                                    <div class="music-progress-track" id="musicProgressTrack">
+                                        <div class="music-progress-fill" id="musicProgressFill"></div>
+                                        <div class="music-progress-thumb" id="musicProgressThumb"></div>
+                                    </div>
+                                    <span class="music-time" id="musicTimeRemaining">-0:00</span>
+                                </div>
+                                
+                                <!-- Playback Controls -->
+                                <div class="music-controls-main">
+                                    <button class="music-control-btn" id="musicBtnShuffle" title="Shuffle">
+                                        <svg viewBox="0 0 24 24"><path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></svg>
+                                    </button>
+                                    <button class="music-control-btn" id="musicBtnPrev" title="Previous">
+                                        <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+                                    </button>
+                                    <button class="music-control-btn music-control-play" id="musicBtnPlayPause" title="Play">
+                                        <svg viewBox="0 0 24 24" class="icon-play"><path d="M8 5v14l11-7z"/></svg>
+                                        <svg viewBox="0 0 24 24" class="icon-pause" style="display:none"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+                                    </button>
+                                    <button class="music-control-btn" id="musicBtnNext" title="Next">
+                                        <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                                    </button>
+                                    <button class="music-control-btn" id="musicBtnVolume" title="Volume">
+                                        <svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+                                    </button>
                                 </div>
                             </div>
-
-                            <input type="file" id="musicFileInput" accept="audio/*" multiple hidden>
-
-                            <div class="music-split">
-                                <section class="music-section">
-                                    <div class="music-section-header">
-                                        <h4>Library (this device)</h4>
-                                        <span class="music-subtle" id="musicLibraryCount">0 tracks</span>
-                                    </div>
-                                    <div class="music-list" id="musicLibraryList">
-                                        <div class="music-empty" id="musicLibraryEmpty">
-                                            <div class="music-empty-title">No tracks yet</div>
-                                            <div class="music-empty-actions">
-                                                <button class="music-cta" id="musicEmptyAddDemo">Add demo tracks</button>
-                                                <button class="music-cta" id="musicEmptyAddFiles">Add audio files</button>
-                                            </div>
-                                            <div class="music-empty-hint">
-                                                Tip: demo tracks are generated locally in your browser. Nothing gets uploaded.
-                                            </div>
-                                        </div>
-                                    </div>
-                                </section>
-
-                                <section class="music-section">
-                                    <div class="music-section-header">
-                                        <h4>Queue</h4>
+                            
+                            <!-- Bottom Tab Bar -->
+                            <nav class="music-tab-bar">
+                                <button class="music-tab active" data-tab="library">
+                                    <svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
+                                    <span>Library</span>
+                                </button>
+                                <button class="music-tab" data-tab="queue">
+                                    <svg viewBox="0 0 24 24"><path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/></svg>
+                                    <span>Queue</span>
+                                </button>
+                                <button class="music-tab" data-tab="browse">
+                                    <svg viewBox="0 0 24 24"><path d="M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z"/></svg>
+                                    <span>Browse</span>
+                                </button>
+                                <button class="music-tab" data-tab="search">
+                                    <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+                                    <span>Search</span>
+                                </button>
+                            </nav>
+                            
+                            <!-- Tab Content Panels -->
+                            <div class="music-tab-content">
+                                <div class="music-tab-panel active" data-panel="library">
+                                    <div class="music-panel-header">
+                                        <h3>Library</h3>
                                         <div class="music-panel-actions">
-                                            <button id="musicQueueShuffle" title="Shuffle queue">Shuffle</button>
-                                            <button id="musicQueueClear" title="Clear queue">Clear</button>
+                                            <button class="music-action-btn" id="musicAddFilesBtn">
+                                                <svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+                                                Add
+                                            </button>
                                         </div>
                                     </div>
-                                    <div class="music-list" id="musicQueueList">
-                                        <div class="music-empty" id="musicQueueEmpty">
-                                            <div class="music-empty-title">Queue is empty</div>
-                                            <div class="music-empty-hint">Add something from the Library, or load demo tracks to try it instantly.</div>
+                                    <div class="music-list scrollable" id="musicLibraryList">
+                                        <div class="music-empty-state" id="musicLibraryEmpty">
+                                            <svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
+                                            <p>No music yet</p>
+                                            <button class="music-cta-btn" id="musicEmptyAddFiles">Add audio files</button>
                                         </div>
                                     </div>
-
-                                    <div class="music-playlists">
-                                        <div class="music-section-header">
-                                            <h4>Playlists</h4>
-                                            <span class="music-subtle" id="musicPlaylistCount">0</span>
-                                        </div>
-                                        <div class="music-playlist-row">
-                                            <input type="text" id="musicPlaylistName" placeholder="New playlist name" class="music-input">
-                                            <button id="musicPlaylistSave" title="Save current queue as playlist">Save</button>
-                                        </div>
-                                        <div class="music-list" id="musicPlaylistList">
-                                            <div class="music-empty" id="musicPlaylistEmpty">No playlists yet.</div>
+                                </div>
+                                <div class="music-tab-panel" data-panel="queue">
+                                    <div class="music-panel-header">
+                                        <h3>Up Next</h3>
+                                        <div class="music-panel-actions">
+                                            <button class="music-action-btn" id="musicShuffleQueue">Shuffle</button>
+                                            <button class="music-action-btn" id="musicClearQueue">Clear</button>
                                         </div>
                                     </div>
-
-                                    <div class="music-nowplaying">
-                                        <div class="music-nowplaying-title" id="musicNowPlayingTitle">Not Playing</div>
-                                        <div class="music-nowplaying-meta">
-                                            <span id="musicNowPlayingMeta">—</span>
-                                        </div>
-                                        <div class="music-nowplaying-controls">
-                                            <button id="musicQueuePrev" title="Previous">Prev</button>
-                                            <button id="musicQueuePlayPause" title="Play / Pause">Play</button>
-                                            <button id="musicQueueNext" title="Next">Next</button>
+                                    <div class="music-list scrollable" id="musicQueueList">
+                                        <div class="music-empty-state" id="musicQueueEmpty">
+                                            <p>Queue is empty</p>
                                         </div>
                                     </div>
-                                </section>
+                                </div>
+                                <div class="music-tab-panel" data-panel="browse">
+                                    <div class="music-panel-header"><h3>Browse</h3></div>
+                                    <div class="music-browse-grid" id="musicBrowseGrid">
+                                        <p class="music-subtle">Coming soon</p>
+                                    </div>
+                                </div>
+                                <div class="music-tab-panel" data-panel="search">
+                                    <div class="music-panel-header">
+                                        <input type="search" class="music-search-input" id="musicSearchInput" placeholder="Search your library...">
+                                    </div>
+                                    <div class="music-list scrollable" id="musicSearchResults"></div>
+                                </div>
                             </div>
-
-                            <p class="music-privacy-note">
-                                Privacy: Felix does not upload or store audio. We only keep playlist/queue metadata locally in your browser.
-                            </p>
                         </div>
+                        <input type="file" id="musicFileInput" accept="audio/*" multiple hidden>
                     </div>
                 </div>
 
@@ -348,6 +409,11 @@
             <button class="flyout-tab" data-flyout="comfy" title="ComfyUI">
                 <svg viewBox="0 0 24 24">
                     <path d="M12 2a10 10 0 1 0 .001 20.001A10 10 0 0 0 12 2zm-1 3h2v3h-2V5zm0 4h2v10h-2V9z"/>
+                </svg>
+            </button>
+            <button class="flyout-tab" data-flyout="images" title="Images">
+                <svg viewBox="0 0 24 24">
+                    <path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2ZM5 5h14v9l-3.5-3.5-3 3L10 11l-5 5V5Zm0 14v-1l5-5 2.5 2.5 3-3L19 16v3H5Z"/>
                 </svg>
             </button>
             <button class="flyout-tab" data-flyout="history" title="Chat History">
@@ -439,6 +505,9 @@
                     <button class="theme-swatch" data-theme="sunset" title="Sunset" style="background: linear-gradient(135deg, #f97316, #fb923c);"></button>
                     <button class="theme-swatch" data-theme="cyberpunk" title="Cyberpunk" style="background: linear-gradient(135deg, #ec4899, #8b5cf6);"></button>
                     <button class="theme-swatch" data-theme="ocean" title="Ocean" style="background: linear-gradient(135deg, #0ea5e9, #38bdf8);"></button>
+                    <button class="theme-swatch" data-theme="rose" title="Rose" style="background: linear-gradient(135deg, #e11d48, #fb7185);"></button>
+                    <button class="theme-swatch tahoe" data-theme="tahoe-light" title="Tahoe Light (macOS)" style="background: linear-gradient(135deg, #f5f5f7, #e8e8ed); border: 2px solid #d1d1d6;"></button>
+                    <button class="theme-swatch tahoe" data-theme="tahoe-dark" title="Tahoe Dark (macOS)" style="background: linear-gradient(135deg, #1c1c1e, #2c2c2e); border: 2px solid #3a3a3c;"></button>
                 </div>
             </div>
             
@@ -673,7 +742,7 @@
     </div>
 
     <!-- Load as ES6 modules -->
-    <script type="module" src="/static/app.module.js?v=13"></script>
+    <script type="module" src="/static/app.module.js?v=20"></script>
     
     <!-- Fallback for older browsers (keep old scripts but they won't interfere) -->
     <script nomodule src="/static/audio.js?v=11"></script>

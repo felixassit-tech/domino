@@ -26,7 +26,7 @@ export async function waitForPort({ host, port, timeoutMs = 30_000, intervalMs =
   throw new Error(`Timed out waiting for ${host}:${port} to accept connections`);
 }
 
-export function startFelixServer({ host = '127.0.0.1', port = 8000 } = {}) {
+export function startDominoServer({ host = '127.0.0.1', port = 8000 } = {}) {
   // Use python from PATH/venv. If uvicorn isn't installed in the active env, this will fail fast.
   // Keep this minimal and deterministic: no --reload.
   const child = spawn(
@@ -36,19 +36,20 @@ export function startFelixServer({ host = '127.0.0.1', port = 8000 } = {}) {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
-        // Ensure Python finds the local package when launched from repo root
         PYTHONUNBUFFERED: '1',
         // Let the server know it's running under Playwright so it can reduce noisy logs
         // from optional integrations (LLM backends, embeddings, etc.).
         PLAYWRIGHT: '1',
+        DOMINO_TEST_MODE: '1',
+        // Back-compat: older code paths may still read this.
         FELIX_TEST_MODE: '1',
       },
     },
   );
 
   // Surface server logs in Playwright output for debugging.
-  child.stdout.on('data', (b) => process.stdout.write(`[felix] ${b.toString()}`));
-  child.stderr.on('data', (b) => process.stderr.write(`[felix] ${b.toString()}`));
+  child.stdout.on('data', (b) => process.stdout.write(`[domino] ${b.toString()}`));
+  child.stderr.on('data', (b) => process.stderr.write(`[domino] ${b.toString()}`));
 
   return child;
 }

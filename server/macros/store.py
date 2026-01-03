@@ -176,3 +176,11 @@ class MacroStore:
             _save_raw(username, raw)
             return True
         return False
+
+
+def ensure_seed(username: str) -> None:
+    """Ensure the user's macros directory exists (no default macros seeded yet)."""
+    path = _macros_path(username)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        _save_raw(username, [])

@@ -1,0 +1,11 @@
+# Felix + ComfyUI dependencies (single-venv install)
+#
+# This installs:
+# - Felix core deps (`requirements.txt`)
+# - ComfyUI runtime deps needed by Felix's embedded ComfyUI (`comfy/requirements-felix-venv.txt`)
+#
+# NOTE: Install `torch`, `torchvision`, and `torchaudio` separately to match your platform
+# (ROCm/CPU/CUDA) before using image generation.
+
+-r requirements.txt
+-r comfy/requirements-felix-venv.txt

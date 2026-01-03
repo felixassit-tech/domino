@@ -5,21 +5,25 @@
 
 import { getSetting, setSetting, THEMES } from './settings.js';
 
-// Current theme
-let currentTheme = 'midnight';
+// Current theme - default to tahoe-dark for macOS Tahoe look
+let currentTheme = 'tahoe-dark';
 
 /**
  * Initialize theme system
  * Loads saved theme and applies it
  */
 export function initTheme() {
-    currentTheme = getSetting('theme') || 'midnight';
+    currentTheme = getSetting('theme') || 'tahoe-dark';
     applyTheme(currentTheme);
     updateThemeSwatches();
     
     // Listen for system color scheme changes
-    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-        // Could auto-switch themes here if desired
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
+        // Auto-switch between tahoe-light and tahoe-dark based on system preference
+        const savedTheme = getSetting('theme');
+        if (savedTheme === 'tahoe-light' || savedTheme === 'tahoe-dark') {
+            applyTheme(e.matches ? 'tahoe-dark' : 'tahoe-light');
+        }
     });
 }
 
@@ -30,8 +34,8 @@ export function initTheme() {
 export function applyTheme(theme) {
     // Validate theme
     if (!THEMES.includes(theme)) {
-        console.warn(`Invalid theme: ${theme}, using midnight`);
-        theme = 'midnight';
+        console.warn(`Invalid theme: ${theme}, using tahoe-dark`);
+        theme = 'tahoe-dark';
     }
     
     currentTheme = theme;
@@ -106,6 +110,8 @@ export function getThemeColors(theme) {
         cyberpunk: { primary: '#ec4899', secondary: '#8b5cf6' },
         ocean: { primary: '#0ea5e9', secondary: '#38bdf8' },
         rose: { primary: '#e11d48', secondary: '#fb7185' },
+        'tahoe-light': { primary: '#0071e3', secondary: '#147ce5' },
+        'tahoe-dark': { primary: '#0a84ff', secondary: '#409cff' },
     };
     
     return colors[theme] || colors.midnight;

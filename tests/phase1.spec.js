@@ -2,8 +2,8 @@ import { test, expect } from '@playwright/test';
 import { ErrorMonitor } from './helpers/error-monitor.js';
 import { installMockWebSocketInitScript, waitForWsInstance, emitWsJson } from './mockups/mock_websocket.js';
 
-const USERNAME = process.env.FELIX_USERNAME || 'admin';
-const PASSWORD = process.env.FELIX_PASSWORD || 'felix2024';
+const USERNAME = process.env.DOMINO_USERNAME || process.env.FELIX_USERNAME || 'admin';
+const PASSWORD = process.env.DOMINO_PASSWORD || process.env.FELIX_PASSWORD || 'felix2024';
 
 async function ensureLoggedIn(page, baseURL) {
   // Deterministic auth: log in via API, then plant token into localStorage before app boot.
@@ -17,7 +17,7 @@ async function ensureLoggedIn(page, baseURL) {
 
   await page.addInitScript((t) => {
     try {
-      localStorage.setItem('felixAuthToken', t);
+      localStorage.setItem('dominoAuthToken', t);
       // Some code paths may still look for access_token.
       localStorage.setItem('access_token', t);
     } catch {
@@ -57,14 +57,15 @@ test('Phase 6.4 - Music flyout demo mode plays (deterministic)', async ({ page }
 
   // Enable demo mode (injects 2 tiny local WAV tones + queues them) and re-render.
   await page.evaluate(async () => {
-    if (window.__felixMusicDemo) {
-      await window.__felixMusicDemo(true);
+    const fn = window.__dominoMusicDemo || window.__felixMusicDemo;
+    if (fn) {
+      await fn(true);
     }
   });
 
   // Assert demo seeding via an in-page snapshot (works even if the flyout had
   // to rebuild a minimal panel shell).
-  const snapshot = await page.evaluate(() => window.__felixMusicDebugSnapshot?.());
+  const snapshot = await page.evaluate(() => window.__dominoMusicDebugSnapshot?.() || window.__felixMusicDebugSnapshot?.());
   expect(snapshot?.demoModeEnabled).toBeTruthy();
   expect(snapshot?.libraryCount).toBeGreaterThanOrEqual(2);
   expect(String(snapshot?.firstLibraryName || '')).toContain('Demo Track');
@@ -79,7 +80,7 @@ test.describe('Phase 1: Visual & Layout Testing', () => {
     // Collect a baseline screenshot always (useful even on pass)
     await page.screenshot({ path: testInfo.outputPath('phase1.1-initial-load.png'), fullPage: true });
 
-  // Verify visible elements (based on plan + current Felix DOM)
+  // Verify visible elements (based on plan + current Domino DOM)
   await expect(page.locator('#orb')).toBeVisible();
   await expect(page.locator('#avatar')).toBeVisible();
 
@@ -629,8 +630,8 @@ test.describe('Phase 4: Voice Interaction Testing (mocked / deterministic)', () 
 
     // Mock the WebSocket so we can drive the UI deterministically.
     // We still want the real UI code path (handleWsMessage etc.).
-    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__FelixMockWebSocket' }), {
-      globalName: '__FelixMockWebSocket',
+    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__DominoMockWebSocket' }), {
+      globalName: '__DominoMockWebSocket',
     });
 
     await page.goto(baseURL + '/', { waitUntil: 'networkidle' });
@@ -648,18 +649,18 @@ test.describe('Phase 4: Voice Interaction Testing (mocked / deterministic)', () 
     await page.locator('#orb').evaluate((el) => el.click());
 
     // Drive a fake conversation from the server.
-    await emitWsJson(page, { type: 'state', state: 'listening' }, { globalName: '__FelixMockWebSocket' });
+    await emitWsJson(page, { type: 'state', state: 'listening' }, { globalName: '__DominoMockWebSocket' });
     await emitWsJson(
       page,
       { type: 'transcript', text: 'Hello Felix', is_final: true },
-      { globalName: '__FelixMockWebSocket' }
+      { globalName: '__DominoMockWebSocket' }
     );
-    await emitWsJson(page, { type: 'state', state: 'processing' }, { globalName: '__FelixMockWebSocket' });
-    await emitWsJson(page, { type: 'response_chunk', text: 'Hi! ' }, { globalName: '__FelixMockWebSocket' });
-    await emitWsJson(page, { type: 'response', text: 'Hi! How can I help?' }, { globalName: '__FelixMockWebSocket' });
-    await emitWsJson(page, { type: 'state', state: 'speaking' }, { globalName: '__FelixMockWebSocket' });
+    await emitWsJson(page, { type: 'state', state: 'processing' }, { globalName: '__DominoMockWebSocket' });
+    await emitWsJson(page, { type: 'response_chunk', text: 'Hi! ' }, { globalName: '__DominoMockWebSocket' });
+    await emitWsJson(page, { type: 'response', text: 'Hi! How can I help?' }, { globalName: '__DominoMockWebSocket' });
+    await emitWsJson(page, { type: 'state', state: 'speaking' }, { globalName: '__DominoMockWebSocket' });
     // Binary audio isn't needed for UI correctness here; headless audio can be flaky.
-    await emitWsJson(page, { type: 'state', state: 'idle' }, { globalName: '__FelixMockWebSocket' });
+    await emitWsJson(page, { type: 'state', state: 'idle' }, { globalName: '__DominoMockWebSocket' });
 
     // Conversation should show both user + assistant.
     await expect(page.locator('#conversation')).toContainText('Hello Felix');
@@ -680,8 +681,8 @@ test.describe('Phase 4: Voice Interaction Testing (mocked / deterministic)', () 
   await page.evaluate(() => document.getElementById('settingsModal')?.classList.remove('visible'));
   await expect(page.locator('#settingsModal')).not.toHaveClass(/\bvisible\b/, { timeout: 5000 });
 
-  await emitWsJson(page, { type: 'response_chunk', text: 'Second ' }, { globalName: '__FelixMockWebSocket' });
-  await emitWsJson(page, { type: 'response', text: 'Second response' }, { globalName: '__FelixMockWebSocket' });
+  await emitWsJson(page, { type: 'response_chunk', text: 'Second ' }, { globalName: '__DominoMockWebSocket' });
+  await emitWsJson(page, { type: 'response', text: 'Second response' }, { globalName: '__DominoMockWebSocket' });
 
   // There should still be only the original feedback row; new assistant message should not get one.
   await expect(page.locator('#conversation .message.assistant .prompt-feedback')).toHaveCount(1);
@@ -702,8 +703,8 @@ test.describe('Phase 4: Voice Interaction Testing (mocked / deterministic)', () 
     test.setTimeout(60_000);
     const errorMonitor = new ErrorMonitor(page);
 
-    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__FelixMockWebSocket' }), {
-      globalName: '__FelixMockWebSocket',
+    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__DominoMockWebSocket' }), {
+      globalName: '__DominoMockWebSocket',
     });
 
     await page.goto(baseURL + '/', { waitUntil: 'networkidle' });
@@ -721,9 +722,9 @@ test.describe('Phase 4: Voice Interaction Testing (mocked / deterministic)', () 
     });
 
     // Drive speaking then interrupted then listening.
-    await emitWsJson(page, { type: 'state', state: 'speaking' }, { globalName: '__FelixMockWebSocket' });
-    await emitWsJson(page, { type: 'interrupted' }, { globalName: '__FelixMockWebSocket' });
-    await emitWsJson(page, { type: 'state', state: 'listening' }, { globalName: '__FelixMockWebSocket' });
+    await emitWsJson(page, { type: 'state', state: 'speaking' }, { globalName: '__DominoMockWebSocket' });
+    await emitWsJson(page, { type: 'interrupted' }, { globalName: '__DominoMockWebSocket' });
+    await emitWsJson(page, { type: 'state', state: 'listening' }, { globalName: '__DominoMockWebSocket' });
 
     await expect(page.locator('#avatar')).toHaveClass(/\blistening\b/, { timeout: 5000 });
     await page.screenshot({ path: testInfo.outputPath('phase4.6-barge-in.png'), fullPage: true });
@@ -740,20 +741,20 @@ test.describe('Phase 6: UI Widget Testing', () => {
     const errorMonitor = new ErrorMonitor(page);
 
     // Mock WS so we can inject conversation events.
-    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__FelixMockWebSocket' }), {
-      globalName: '__FelixMockWebSocket',
+    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__DominoMockWebSocket' }), {
+      globalName: '__DominoMockWebSocket',
     });
 
     await page.goto(baseURL + '/', { waitUntil: 'networkidle' });
     await page.waitForSelector('#conversation', { timeout: 15000 });
 
     // Inject a 3-turn conversation.
-    await emitWsJson(page, { type: 'transcript', text: 'First question', is_final: true }, { globalName: '__FelixMockWebSocket' });
-    await emitWsJson(page, { type: 'response', text: 'First answer' }, { globalName: '__FelixMockWebSocket' });
-    await emitWsJson(page, { type: 'transcript', text: 'Second question', is_final: true }, { globalName: '__FelixMockWebSocket' });
-    await emitWsJson(page, { type: 'response', text: 'Second answer' }, { globalName: '__FelixMockWebSocket' });
-    await emitWsJson(page, { type: 'transcript', text: 'Third question', is_final: true }, { globalName: '__FelixMockWebSocket' });
-    await emitWsJson(page, { type: 'response', text: 'Third answer' }, { globalName: '__FelixMockWebSocket' });
+    await emitWsJson(page, { type: 'transcript', text: 'First question', is_final: true }, { globalName: '__DominoMockWebSocket' });
+    await emitWsJson(page, { type: 'response', text: 'First answer' }, { globalName: '__DominoMockWebSocket' });
+    await emitWsJson(page, { type: 'transcript', text: 'Second question', is_final: true }, { globalName: '__DominoMockWebSocket' });
+    await emitWsJson(page, { type: 'response', text: 'Second answer' }, { globalName: '__DominoMockWebSocket' });
+    await emitWsJson(page, { type: 'transcript', text: 'Third question', is_final: true }, { globalName: '__DominoMockWebSocket' });
+    await emitWsJson(page, { type: 'response', text: 'Third answer' }, { globalName: '__DominoMockWebSocket' });
 
     await expect(page.locator('#conversation')).toContainText('First question');
     await expect(page.locator('#conversation')).toContainText('Third answer');
@@ -773,7 +774,7 @@ test.describe('Phase 6: UI Widget Testing', () => {
     await expect(page.locator('#conversation')).toContainText(/Conversation cleared/i);
 
     // Ensure we emitted clear_conversation to the backend.
-    const sent = await page.evaluate(() => window.__felixMockWsSends || []);
+    const sent = await page.evaluate(() => window.__dominoMockWsSends || []);
     const sentJson = sent
       .filter((m) => typeof m === 'string')
       .map((m) => {
@@ -794,8 +795,8 @@ test.describe('Phase 6: UI Widget Testing', () => {
     test.setTimeout(45_000);
     const errorMonitor = new ErrorMonitor(page);
 
-    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__FelixMockWebSocket' }), {
-      globalName: '__FelixMockWebSocket',
+    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__DominoMockWebSocket' }), {
+      globalName: '__DominoMockWebSocket',
     });
 
     await page.goto(baseURL + '/', { waitUntil: 'networkidle' });
@@ -805,7 +806,7 @@ test.describe('Phase 6: UI Widget Testing', () => {
     await emitWsJson(
       page,
       { type: 'flyout', flyout_type: 'browser', content: 'https://example.com' },
-      { globalName: '__FelixMockWebSocket' }
+      { globalName: '__DominoMockWebSocket' }
     );
 
     await expect(page.locator('#flyoutContainer')).toHaveClass(/open/);
@@ -815,7 +816,7 @@ test.describe('Phase 6: UI Widget Testing', () => {
     await emitWsJson(
       page,
       { type: 'flyout', flyout_type: 'code', content: 'console.log("hi")\n' },
-      { globalName: '__FelixMockWebSocket' }
+      { globalName: '__DominoMockWebSocket' }
     );
 
     await expect(page.locator('#flyoutTitle')).toHaveText(/Code Editor/i);
@@ -830,7 +831,7 @@ test.describe('Phase 6: UI Widget Testing', () => {
         title: 'Inspector',
         payload: { title: 'Test payload', data: { ok: true } },
       },
-      { globalName: '__FelixMockWebSocket' }
+      { globalName: '__DominoMockWebSocket' }
     );
     await expect(page.locator('#flyoutTitle')).toHaveText(/Inspector/i);
     await expect(page.locator('#flyoutContent')).toContainText('Test payload');
@@ -846,7 +847,7 @@ test.describe('Phase 6: UI Widget Testing', () => {
         title: 'Skills',
         payload: {},
       },
-      { globalName: '__FelixMockWebSocket' }
+      { globalName: '__DominoMockWebSocket' }
     );
     await expect(page.locator('#flyoutTitle')).toHaveText(/Skills/i);
     await expect(page.locator('#flyoutContent')).toContainText(/Skill Builder/i);
@@ -970,19 +971,19 @@ test.describe('Phase 6: UI Widget Testing', () => {
     const errorMonitor = new ErrorMonitor(page);
 
     // Install MockWebSocket before app code runs.
-    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__FelixMockWebSocket' }), {
-      globalName: '__FelixMockWebSocket',
+    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__DominoMockWebSocket' }), {
+      globalName: '__DominoMockWebSocket',
     });
 
     await page.goto(baseURL + '/', { waitUntil: 'networkidle' });
     await page.waitForSelector('#conversation', { timeout: 15000 });
 
     await expect
-      .poll(() => page.evaluate(() => window.__FelixMockWebSocket?.instances?.length || 0), { timeout: 10000 })
+      .poll(() => page.evaluate(() => window.__DominoMockWebSocket?.instances?.length || 0), { timeout: 10000 })
       .toBeGreaterThan(0);
 
     // Ensure idle so music module can set GROOVING.
-  await emitWsJson(page, { type: 'state', state: 'idle' }, { globalName: '__FelixMockWebSocket' });
+  await emitWsJson(page, { type: 'state', state: 'idle' }, { globalName: '__DominoMockWebSocket' });
 
     // Music widget hidden at start.
     await expect(page.locator('#musicPlayer')).toHaveClass(/hidden/);
@@ -999,7 +1000,7 @@ test.describe('Phase 6: UI Widget Testing', () => {
         duration: 120,
         volume: 50,
       },
-      { globalName: '__FelixMockWebSocket' }
+      { globalName: '__DominoMockWebSocket' }
     );
 
     await expect(page.locator('#musicPlayer')).not.toHaveClass(/hidden/);
@@ -1017,7 +1018,7 @@ test.describe('Phase 6: UI Widget Testing', () => {
     await expect(page.locator('#avatar')).toHaveClass(/\bgrooving\b/);
 
     // Inject stop -> widget may remain (pause/stop logic), but avatar should return to idle.
-    await emitWsJson(page, { type: 'music_state', state: 'stop', elapsed: 0, duration: 0 }, { globalName: '__FelixMockWebSocket' });
+    await emitWsJson(page, { type: 'music_state', state: 'stop', elapsed: 0, duration: 0 }, { globalName: '__DominoMockWebSocket' });
 
     await expect(page.locator('#avatar')).not.toHaveClass(/\bgrooving\b/);
 
@@ -1083,8 +1084,8 @@ test.describe('Phase 7: Error Handling & Edge Cases (deterministic)', () => {
     test.setTimeout(60_000);
     const errorMonitor = new ErrorMonitor(page);
 
-    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__FelixMockWebSocket' }), {
-      globalName: '__FelixMockWebSocket',
+    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__DominoMockWebSocket' }), {
+      globalName: '__DominoMockWebSocket',
     });
 
     await page.goto(baseURL + '/', { waitUntil: 'networkidle' });
@@ -1092,12 +1093,12 @@ test.describe('Phase 7: Error Handling & Edge Cases (deterministic)', () => {
 
     // Ensure initial connection happened.
     await expect
-      .poll(async () => await page.evaluate(() => window.__FelixMockWebSocket.instances.length), { timeout: 5000 })
+      .poll(async () => await page.evaluate(() => window.__DominoMockWebSocket.instances.length), { timeout: 5000 })
       .toBeGreaterThan(0);
 
     // Force a disconnect.
     await page.evaluate(() => {
-      const ws = window.__FelixMockWebSocket.instances.at(-1);
+      const ws = window.__DominoMockWebSocket.instances.at(-1);
       ws.close();
     });
 
@@ -1108,11 +1109,11 @@ test.describe('Phase 7: Error Handling & Edge Cases (deterministic)', () => {
 
     // Allow reconnect logic to create a new WebSocket instance.
     await expect
-      .poll(async () => await page.evaluate(() => window.__FelixMockWebSocket.instances.length), { timeout: 15_000 })
+      .poll(async () => await page.evaluate(() => window.__DominoMockWebSocket.instances.length), { timeout: 15_000 })
       .toBeGreaterThan(1);
 
     // Drive ready state from server to show it's usable again.
-    await emitWsJson(page, { type: 'state', state: 'idle' }, { globalName: '__FelixMockWebSocket' });
+    await emitWsJson(page, { type: 'state', state: 'idle' }, { globalName: '__DominoMockWebSocket' });
 
     await expect(page.locator('#avatar')).toHaveClass(/\bidle\b/);
     await page.screenshot({ path: testInfo.outputPath('phase7.2-ws-reconnect.png'), fullPage: true });
@@ -1226,8 +1227,8 @@ test.describe('Phase 7: Error Handling & Edge Cases (deterministic)', () => {
     const errorMonitor = new ErrorMonitor(page);
 
     // Mock WS so we can inject a long conversation without depending on backend services.
-    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__FelixMockWebSocket' }), {
-      globalName: '__FelixMockWebSocket',
+    await page.addInitScript(installMockWebSocketInitScript({ globalName: '__DominoMockWebSocket' }), {
+      globalName: '__DominoMockWebSocket',
     });
 
     await page.goto(baseURL + '/', { waitUntil: 'networkidle' });
@@ -1236,9 +1237,9 @@ test.describe('Phase 7: Error Handling & Edge Cases (deterministic)', () => {
     // Inject 20 turns.
     for (let i = 1; i <= 20; i++) {
       // eslint-disable-next-line no-await-in-loop
-      await emitWsJson(page, { type: 'transcript', text: `User message ${i}`, is_final: true }, { globalName: '__FelixMockWebSocket' });
+      await emitWsJson(page, { type: 'transcript', text: `User message ${i}`, is_final: true }, { globalName: '__DominoMockWebSocket' });
       // eslint-disable-next-line no-await-in-loop
-      await emitWsJson(page, { type: 'response', text: `Assistant response ${i}` }, { globalName: '__FelixMockWebSocket' });
+      await emitWsJson(page, { type: 'response', text: `Assistant response ${i}` }, { globalName: '__DominoMockWebSocket' });
     }
 
     await expect(page.locator('#conversation')).toContainText('User message 1');

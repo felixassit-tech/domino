@@ -225,6 +225,7 @@ class LLMClient:
         base_url: str = None,
         model: str = None,
         api_key: str = None,
+        emit_emotion_tags: bool = None,
     ) -> None:
         """
         Update client configuration.
@@ -238,6 +239,8 @@ class LLMClient:
             self.model = model
         if api_key is not None:
             self.api_key = api_key
+        if emit_emotion_tags is not None:
+            self.emit_emotion_tags = emit_emotion_tags
         
         # Close existing client so it reconnects with new config
         if self._client:

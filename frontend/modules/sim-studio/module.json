@@ -1,6 +1,6 @@
 {
-  "id": "plugin.flyout_demo",
-  "title": "Flyout Demo",
+  "id": "plugin.sim_studio",
+  "title": "Sim Studio",
   "version": "0.1.0",
   "entry": "./index.js",
   "flyout": {

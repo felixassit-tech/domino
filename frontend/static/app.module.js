@@ -5,7 +5,7 @@
 
 import { AudioHandler } from './audio.module.js';
 import { escapeHtml, base64ToArrayBuffer, cleanToolCallText } from './utils.js';
-import { loadSettings, saveSettings, getSetting, getAllSettings } from './settings.js';
+import { loadSettings, saveSettings, getSetting, setSetting, getAllSettings, setAvailableVoices, getValidVoices, syncSettingsFromServer } from './settings.js';
 import { initTheme, applyTheme, nextTheme, prevTheme, updateThemeSwatches } from './theme.js';
 import { initAvatar, setAvatarState, setInterrupted, AVATAR_STATES } from './avatar.js';
 import { initNotifications, showError, showSuccess, showInfo } from './notifications.js';
@@ -53,6 +53,9 @@ class VoiceAgentApp {
         
         // DOM elements cache
         this.elements = {};
+
+        // Voice state cache
+        this._voiceLoadState = 'idle';
         
         // Flyout state
         this.currentFlyout = null;
@@ -94,6 +97,53 @@ class VoiceAgentApp {
         this.init();
     }
 
+    _allowedFlyoutTabTypes() {
+        // Explicit allowlist of flyouts visible in the tab strip.
+        // (Some other flyouts may still be opened programmatically, e.g. tool-driven browser/code/terminal.)
+        return new Set([
+            'knowledge',
+            'preview',
+            'images',
+            'music',
+            'calendar',
+            'audio',
+            'history',
+            'plugin.skill_macros',
+            'plugin.memory_timeline',
+            'plugin.podcast_mode',
+            'plugin.sim_studio',
+        ]);
+    }
+
+    _allowedFlyoutModuleIds() {
+        // Allowlist for websocket-driven flyouts and plugin renderer registration.
+        // Includes core flyout moduleIds plus a small set of allowed plugin flyouts.
+        return new Set([
+            // Core flyouts (ws messages)
+            'core.preview',
+            'core.browser',
+            'core.code',
+            'core.terminal',
+
+            // Core flyouts (tabs)
+            'core.history',
+            'core.audio',
+            'core.calendar',
+            'core.music',
+
+            // Allowed plugin flyouts
+            'plugin.skill_macros',
+            'plugin.memory_timeline',
+            'plugin.podcast_mode',
+            'plugin.inspector',
+            'plugin.sim_studio',
+        ]);
+    }
+
+    _isAllowedFlyoutModuleId(moduleId) {
+        return this._allowedFlyoutModuleIds().has(moduleId);
+    }
+
     _exposeGlobalApi() {
         // Provide a stable, minimal global for plugin modules and debugging.
         // Modules are loaded before connect(), so this must not depend on ws being open.
@@ -115,14 +165,6 @@ class VoiceAgentApp {
     async init() {
         // Load settings first
         loadSettings();
-
-        // Ensure the browser has a stable session id for persisted history/settings.
-        // Best-effort: older servers or some harnesses might not implement this.
-        try {
-            await fetch('/api/session', { method: 'POST', credentials: 'include' });
-        } catch {
-            // Ignore: app still works without persisted history.
-        }
 
         // Expose a small global API for plugins as early as possible.
         this._exposeGlobalApi();
@@ -157,16 +199,28 @@ class VoiceAgentApp {
     // render "default" modules and then flip after login, which looks like a different
     // set of flyouts. So: check auth first, then hydrate modules.
     // (When auth is disabled, checkAuthRequired() is a no-op and this ordering is fine.)
+        const hasMockWs = !!(window.__DominoMockWebSocket || window.__FelixMockWebSocket || window.__MockWebSocket);
+
         const authed = await this.checkAuthRequired();
-        if (!authed) {
+        if (!authed && !hasMockWs) {
             // Auth is enabled and we need the user to log in.
             // Don't proceed with module hydration / websocket connect as the "default" user.
             return;
         }
 
+        // If already authenticated, sync settings from server
+        if (authed) {
+            await syncSettingsFromServer();
+            loadSettings();  // Reload into memory after server sync
+            this.updateUIFromSettings();
+        }
+
         // Hydrate UI modules before connecting so tabs render immediately.
         // This is user-specific when auth is enabled.
         await this.loadUiModules();
+
+        // Load dynamic voice list (best-effort) before rendering UI.
+        await this.loadAvailableVoices();
 
         // Subsystem status lights (Chat / STT / TTS)
         this.initSubsystemStatus();
@@ -176,6 +230,174 @@ class VoiceAgentApp {
         
         // Connect to server
         this.connect();
+    }
+
+    // ========================================
+    // Voices (dynamic)
+    // ========================================
+
+    async loadAvailableVoices(manual = false) {
+        this._voiceLoadState = 'loading';
+            this.updateVoiceStatusBadge('Checking...', 'muted');
+
+        try {
+            const resp = await fetch('/api/voices', { credentials: 'include' });
+            if (!resp.ok) {
+                throw new Error(`voice list error ${resp.status}`);
+            }
+
+            const data = await resp.json();
+            const voices = Array.isArray(data?.voices) ? data.voices : [];
+            this._voicesAll = voices.filter(v => v?.id);
+
+            const availableIds = this._voicesAll
+                .filter(v => v?.available !== false)
+                .map(v => v?.id)
+                .filter(Boolean);
+            if (availableIds.length > 0) setAvailableVoices(availableIds);
+
+            this._voiceMetaById = new Map(this._voicesAll.map(v => [v.id, v]));
+
+            const hasAny = Array.isArray(this._voicesAll) && this._voicesAll.length > 0;
+            this._voiceLoadState = hasAny ? 'ready' : 'empty';
+            this.updateVoiceStatusBadge(hasAny ? 'Voices ready' : 'No voices', hasAny ? 'good' : 'muted');
+            if (manual && hasAny) showInfo('Voices refreshed');
+            if (manual && !hasAny) showError('No voices returned from server');
+        } catch (e) {
+            console.error('voice_load_failed', e);
+            this._voiceLoadState = 'error';
+            this.updateVoiceStatusBadge('Voice fetch failed', 'danger');
+            if (manual) showError('Could not refresh voices');
+        }
+
+        // Refresh any currently-rendered selects.
+        this.refreshVoiceSelectOptions();
+    }
+
+    refreshVoiceSelectOptions() {
+        const settings = getAllSettings();
+        const voicesAll = Array.isArray(this._voicesAll) && this._voicesAll.length > 0
+            ? this._voicesAll
+            : null;
+        let voices = voicesAll ? voicesAll.map(v => v?.id).filter(Boolean) : getValidVoices();
+
+        // If user uploaded a clone voice and named it, ensure it's surfaced with that label.
+        const cloneLabel = settings.cloneSpeakerLabel;
+        const hasCloneFile = typeof settings.cloneSpeakerWav === 'string' && settings.cloneSpeakerWav.trim();
+        if (hasCloneFile) {
+            const cloneId = 'clone';
+            if (!voices.includes(cloneId)) {
+                voices = [...voices, cloneId];
+            }
+            const meta = this._voiceMetaById ? new Map(this._voiceMetaById) : new Map();
+            const existing = meta.get(cloneId) || { id: cloneId };
+            if (cloneLabel) existing.name = cloneLabel;
+            existing.available = true;
+            meta.set(cloneId, existing);
+            this._voiceMetaById = meta;
+
+            try {
+                const currentAvail = getValidVoices();
+                if (!currentAvail.includes(cloneId)) {
+                    setAvailableVoices([...currentAvail, cloneId]);
+                }
+            } catch {
+                // ignore
+            }
+        }
+        const selects = [this.elements.voiceSelect, this.elements.flyoutVoiceSelect].filter(Boolean);
+
+        for (const selectEl of selects) {
+            const currentValue = settings.voice;
+            const meta = this._voiceMetaById;
+
+            if (!voices.length) {
+                selectEl.innerHTML = '<option disabled selected>Voices unavailable</option>';
+                continue;
+            }
+
+            selectEl.innerHTML = voices.map((id) => {
+                const v = meta?.get?.(id);
+                const labelBase = v?.name ? v.name : id;
+                const lang = v?.language ? ` • ${v.language}` : '';
+                const unavailable = (v && v.available === false);
+                const label = `${labelBase}${lang}${unavailable ? ' (not installed)' : ''}`;
+                const disabledAttr = unavailable ? ' disabled' : '';
+                return `<option value="${escapeHtml(id)}"${disabledAttr}>${escapeHtml(label)}</option>`;
+            }).join('');
+
+            // Best-effort restore selection.
+            if (voices.includes(currentValue)) {
+                selectEl.value = currentValue;
+            } else if (voices.length > 0) {
+                selectEl.value = voices[0];
+            }
+        }
+
+        if (!voices.length) {
+            this.updateVoiceStatusBadge('No voices', 'muted');
+        } else if (!voicesAll && (this._voiceLoadState === 'idle' || this._voiceLoadState === 'error')) {
+            this.updateVoiceStatusBadge('Using built-in voices', 'muted');
+        }
+
+        this.refreshVoiceMetaHint();
+    }
+
+    updateVoiceStatusBadge(label, tone = 'muted') {
+        const badge = this.elements?.flyoutVoiceStatus;
+        if (!badge) return;
+        badge.textContent = label;
+        badge.setAttribute('data-tone', tone);
+    }
+
+    refreshVoiceMetaHint() {
+        const hintEl = this.elements?.flyoutVoiceMeta;
+        if (!hintEl) return;
+        const select = this.elements.flyoutVoiceSelect || this.elements.voiceSelect;
+        const voiceId = select?.value;
+
+        if (!voiceId) {
+            hintEl.textContent = 'No voice selected yet';
+            return;
+        }
+
+        const meta = this._voiceMetaById?.get?.(voiceId);
+        if (!meta) {
+            hintEl.textContent = `Using ${voiceId}`;
+            return;
+        }
+
+        const bits = [];
+        if (meta.language) bits.push(meta.language);
+        if (meta.accent) bits.push(meta.accent);
+        if (Array.isArray(meta.tags) && meta.tags.length) bits.push(meta.tags.slice(0, 2).join(', '));
+        if (meta.available === false) bits.push('not installed');
+
+        hintEl.textContent = bits.length ? bits.join(' • ') : `Using ${meta.name || meta.id}`;
+    }
+
+    showVoicePeek() {
+        const select = this.elements.flyoutVoiceSelect || this.elements.voiceSelect;
+        const voiceId = select?.value;
+        if (!voiceId) {
+            showInfo('No voice selected');
+            return;
+        }
+
+        const meta = this._voiceMetaById?.get?.(voiceId);
+        if (!meta) {
+            showInfo(`Voice: ${voiceId}`);
+            return;
+        }
+
+        const lines = [];
+        lines.push(meta.name ? `${meta.name} (${voiceId})` : voiceId);
+        if (meta.language) lines.push(`Language: ${meta.language}`);
+        if (meta.accent) lines.push(`Accent: ${meta.accent}`);
+        if (meta.description) lines.push(meta.description);
+        if (meta.available === false) lines.push('Not installed on server');
+
+        showInfo(lines.join('\n'));
     }
 
     // ========================================
@@ -309,16 +531,21 @@ class VoiceAgentApp {
     }
 
     async loadPluginModules() {
-        const plugins = (this.uiModules || []).filter(m => m && m.builtin === false && typeof m.entry === 'string');
+        const allowed = this._allowedFlyoutModuleIds();
+        const plugins = (this.uiModules || []).filter(
+            m => m && m.builtin === false && typeof m.entry === 'string' && allowed.has(m.id)
+        );
         if (plugins.length === 0) return;
 
         const ctx = {
             registerFlyoutRenderer: (moduleId, renderer) => {
-                if (typeof moduleId === 'string' && typeof renderer === 'function') {
-                    this.flyoutRenderers.set(moduleId, renderer);
-                }
+                // Flyouts are restricted to an explicit allowlist.
+                if (!this._isAllowedFlyoutModuleId(moduleId)) return;
+                if (typeof renderer === 'function') this.flyoutRenderers.set(moduleId, renderer);
             },
             showFlyout: (moduleId, payload, opts = {}) => {
+                // Flyouts are restricted to an explicit allowlist.
+                if (!this._isAllowedFlyoutModuleId(moduleId)) return;
                 this.showPluginFlyout(moduleId, payload, opts);
             },
             escapeHtml,
@@ -331,6 +558,12 @@ class VoiceAgentApp {
                 if (mod && typeof mod.register === 'function') {
                     await mod.register(ctx);
                 }
+
+                // Plugins are expected to register a renderer for their own module id.
+                // If they don't, treat that as a load failure so we don't render a dead tab.
+                if (!this.flyoutRenderers.has(m.id)) {
+                    console.warn('Plugin module loaded but did not register a renderer', m?.id);
+                }
             } catch (err) {
                 console.warn('Plugin module failed to load', m?.id, err);
             }
@@ -338,6 +571,11 @@ class VoiceAgentApp {
     }
 
     showPluginFlyout(moduleId, payload, opts = {}) {
+        // Flyouts are restricted to an explicit allowlist.
+        if (!this._isAllowedFlyoutModuleId(moduleId)) {
+            console.warn('Blocked non-allowlisted flyout module', moduleId);
+            return;
+        }
         const renderer = this.flyoutRenderers.get(moduleId);
         if (!renderer) {
             console.warn('No renderer registered for flyout module', moduleId);
@@ -412,6 +650,8 @@ class VoiceAgentApp {
                     return `<svg viewBox="0 0 24 24"><path d="M20 19V7H4v12h16m0-14a2 2 0 012 2v12a2 2 0 01-2 2H4a2 2 0 01-2-2V7a2 2 0 012-2h16M7 9l4 4-4 4 1.4 1.4 5.4-5.4L8.4 7.6 7 9m6 7h4v2h-4v-2z"/></svg>`;
                 case 'preview':
                     return `<svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V5a2 2 0 00-2-2zm0 16H5V5h14v14zM12 8.5c1.93 0 3.5 1.57 3.5 3.5s-1.57 3.5-3.5 3.5-3.5-1.57-3.5-3.5 1.57-3.5 3.5-3.5zm0 5c.83 0 1.5-.67 1.5-1.5s-.67-1.5-1.5-1.5-1.5.67-1.5 1.5.67 1.5 1.5 1.5z"/></svg>`;
+                case 'images':
+                    return `<svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2V5a2 2 0 00-2-2zm0 16H5V5h14v14zM12 8.5c1.93 0 3.5 1.57 3.5 3.5s-1.57 3.5-3.5 3.5-3.5-1.57-3.5-3.5 1.57-3.5 3.5-3.5zm0 5c.83 0 1.5-.67 1.5-1.5s-.67-1.5-1.5-1.5-1.5.67-1.5 1.5.67 1.5 1.5 1.5z"/></svg>`;
                 case 'comfy':
                     return `<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 .001 20.001A10 10 0 0 0 12 2zm-1 3h2v3h-2V5zm0 4h2v10h-2V9z"/></svg>`;
                 default:
@@ -431,9 +671,10 @@ class VoiceAgentApp {
                 case 'core.music':
                     return 'music';
                 default:
+                    // Allow a small set of plugin flyouts.
                     if (moduleDef && moduleDef.builtin === false) {
-                        // Plugins use their moduleId as the flyout identity.
-                        return moduleId;
+                        const allowTabs = this._allowedFlyoutTabTypes();
+                        return allowTabs.has(moduleId) ? moduleId : null;
                     }
                     return null;
             }
@@ -453,12 +694,35 @@ class VoiceAgentApp {
             if (!moduleByFlyoutType.has(flyoutType)) moduleByFlyoutType.set(flyoutType, m);
         }
 
-        const staticOrder = ['browser', 'knowledge', 'music', 'code', 'terminal', 'preview', 'audio', 'comfy', 'history'];
+        const staticOrder = [
+            'knowledge',
+            'plugin.skill_macros',
+            'plugin.memory_timeline',
+            'plugin.podcast_mode',
+            'music',
+            'calendar',
+            'audio',
+            'images',
+            'preview',
+            'history',
+        ];
         const buttons = [];
         const seen = new Set();
+        const allowTabs = this._allowedFlyoutTabTypes();
 
         const addTab = (flyoutType) => {
+            if (!allowTabs.has(flyoutType)) return;
             if (!flyoutType || seen.has(flyoutType)) return;
+
+            // For plugin tabs, only render if:
+            //  - the module is present+enabled (so it exists in moduleByFlyoutType)
+            //  - the renderer is registered (so the tab actually works)
+            if (flyoutType.startsWith('plugin.')) {
+                const mod = moduleByFlyoutType.get(flyoutType);
+                if (!mod) return;
+                if (!this.flyoutRenderers || !this.flyoutRenderers.has(flyoutType)) return;
+            }
+
             seen.add(flyoutType);
             const m = moduleByFlyoutType.get(flyoutType);
             const title = m?.title || flyoutType;
@@ -467,20 +731,10 @@ class VoiceAgentApp {
             );
         };
 
-        for (const flyoutType of staticOrder) {
-            addTab(flyoutType);
-            if (flyoutType === 'knowledge') {
-                // Ensure Skills is adjacent to Knowledge.
-                addTab('plugin.skill_macros');
-            }
-        }
+        for (const flyoutType of staticOrder) addTab(flyoutType);
 
-        // Append remaining enabled module flyouts in a stable order.
-        // (Preserve API order by iterating `enabled`.)
-        for (const m of enabled) {
-            const flyoutType = toFlyoutType(m.id, m);
-            addTab(flyoutType);
-        }
+        // Append remaining enabled allowlisted module flyouts in a stable order.
+        for (const m of enabled) addTab(toFlyoutType(m.id, m));
 
         container.innerHTML = buttons.join('');
 
@@ -544,9 +798,8 @@ class VoiceAgentApp {
             flyoutVoiceSpeedValue: document.getElementById('flyoutVoiceSpeedValue'),
             flyoutVoiceSelect: document.getElementById('flyoutVoiceSelect'),
             flyoutTestAudioBtn: document.getElementById('flyoutTestAudioBtn'),
-            flyoutVoiceCloningToggle: document.getElementById('flyoutVoiceCloningToggle'),
-            flyoutCloneReference: document.getElementById('flyoutCloneReference'),
-            flyoutEmotionSelect: document.getElementById('flyoutEmotionSelect'),
+            flyoutTtsEngineSelect: document.getElementById('flyoutTtsEngineSelect'),
+            flyoutEmitEmotionTags: document.getElementById('flyoutEmitEmotionTags'),
             
             // Settings modal
             settingsModal: document.getElementById('settingsModal'),
@@ -713,9 +966,15 @@ class VoiceAgentApp {
             const flyoutType = btn.dataset.flyout;
             if (!flyoutType) return;
 
+            // Defensive: plugin tabs should never route through legacy toggleFlyout.
+            if (flyoutType.startsWith('plugin.') && (!this.flyoutRenderers || !this.flyoutRenderers.has(flyoutType))) {
+                showError(`Flyout plugin not available: ${flyoutType}`);
+                return;
+            }
+
             // Plugin flyouts use moduleId as their identity.
-            // They must be routed through the plugin renderer path, not legacy openFlyout().
-            if (this.flyoutRenderers && this.flyoutRenderers.has(flyoutType)) {
+            // Route them through the plugin renderer path.
+            if (this.flyoutRenderers && this.flyoutRenderers.has(flyoutType) && this._isAllowedFlyoutModuleId(flyoutType)) {
                 if (this.currentFlyout === flyoutType) {
                     this.closeFlyout();
                 } else {
@@ -771,7 +1030,7 @@ class VoiceAgentApp {
         
         // Refresh models button
         this.elements.refreshModelsBtn?.addEventListener('click', () => {
-            const backend = this.elements.backendSelect?.value || 'ollama';
+            const backend = this.elements.backendSelect?.value || 'lmstudio';
             this.fetchModels(backend);
         });
         
@@ -918,7 +1177,7 @@ class VoiceAgentApp {
         
         // Backend settings
         if (this.elements.backendSelect) {
-            this.elements.backendSelect.value = settings.llmBackend || 'ollama';
+            this.elements.backendSelect.value = settings.llmBackend || 'lmstudio';
         }
         if (this.elements.ollamaUrl) {
             this.elements.ollamaUrl.value = settings.ollamaUrl || 'http://localhost:11434';
@@ -935,12 +1194,12 @@ class VoiceAgentApp {
         if (this.elements.apiKeyInput) {
             this.elements.apiKeyInput.value = settings.openaiApiKey || '';
         }
-        this.updateBackendVisibility(settings.llmBackend || 'ollama');
+        this.updateBackendVisibility(settings.llmBackend || 'lmstudio');
         
         // Fetch available models for the current backend
         // Store the current model to restore after fetch
         this._pendingModel = settings.model;
-        this.fetchModels(settings.llmBackend || 'ollama');
+        this.fetchModels(settings.llmBackend || 'lmstudio');
 
     // Backend status (reset on settings load)
     this.updateBackendStatusUI({ state: 'idle' });
@@ -1081,7 +1340,7 @@ class VoiceAgentApp {
     }
 
     async testBackendConnection() {
-        const backend = this.elements.backendSelect?.value || 'ollama';
+        const backend = this.elements.backendSelect?.value || 'lmstudio';
 
         let url = '';
         let apiKey = '';
@@ -1155,7 +1414,7 @@ class VoiceAgentApp {
         }
     }
     
-    async fetchModels(backend = 'ollama') {
+    async fetchModels(backend = 'lmstudio') {
         // Get the URL for the current backend
         let url = '';
         let apiKey = '';
@@ -1294,9 +1553,16 @@ class VoiceAgentApp {
         const volumeEl = this.elements.volumeSlider || this.elements.flyoutVolumeSlider;
         const voiceSpeedEl = this.elements.voiceSpeedSlider || this.elements.flyoutVoiceSpeedSlider;
 
-        const wakeWordEnabledEl = this.elements.wakeWordEnabled || this.elements.flyoutWakeWordEnabled;
-        const wakeWordEl = this.elements.wakeWord || this.elements.flyoutWakeWord;
+        // Prefer flyout controls when present; otherwise a hidden settings-modal control
+        // can override the user's interaction and immediately revert the checkbox.
+        const wakeWordEnabledEl = this.elements.flyoutWakeWordEnabled || this.elements.wakeWordEnabled;
+        const wakeWordEl = this.elements.flyoutWakeWord || this.elements.wakeWord;
         const bargeInEnabledEl = this.elements.flyoutBargeInEnabled;
+        const bargeInThresholdEl = this.elements.flyoutBargeInThreshold;
+        const bargeInMinSpeechMsEl = this.elements.flyoutBargeInMinSpeechMs;
+
+        const ttsEngineEl = this.elements.flyoutTtsEngineSelect;
+        const emitEmotionTagsEl = this.elements.flyoutEmitEmotionTags;
 
         const newSettings = {
             voice: voiceEl ? voiceEl.value : existing.voice,
@@ -1311,11 +1577,23 @@ class VoiceAgentApp {
             // bargeIn lives in the Audio flyout; if not present, keep existing.
             bargeInEnabled: bargeInEnabledEl ? bargeInEnabledEl.checked : existing.bargeInEnabled,
 
+            bargeInThreshold: bargeInThresholdEl
+                ? Math.max(0, Math.min(1, Number(bargeInThresholdEl.value || 0) / 100))
+                : existing.bargeInThreshold,
+            bargeInMinSpeechMs: bargeInMinSpeechMsEl
+                ? parseInt(bargeInMinSpeechMsEl.value || existing.bargeInMinSpeechMs || 150, 10)
+                : existing.bargeInMinSpeechMs,
+
             volume: volumeEl ? parseInt(volumeEl.value || existing.volume) : existing.volume,
             voiceSpeed: voiceSpeedEl ? parseInt(voiceSpeedEl.value || existing.voiceSpeed) : existing.voiceSpeed,
 
+            // TTS
+            ttsEngine: ttsEngineEl ? ttsEngineEl.value : existing.ttsEngine,
+            emitEmotionTags: emitEmotionTagsEl ? !!emitEmotionTagsEl.checked : !!existing.emitEmotionTags,
+            cloneSpeakerWav: typeof existing.cloneSpeakerWav === 'string' ? existing.cloneSpeakerWav : '',
+
             // Backend settings
-            llmBackend: this.elements.backendSelect ? this.elements.backendSelect.value : (existing.llmBackend || 'ollama'),
+            llmBackend: this.elements.backendSelect ? this.elements.backendSelect.value : (existing.llmBackend || 'lmstudio'),
             ollamaUrl: this.elements.ollamaUrl ? this.elements.ollamaUrl.value : existing.ollamaUrl,
             lmstudioUrl: this.elements.lmstudioUrl ? this.elements.lmstudioUrl.value : existing.lmstudioUrl,
             openaiUrl: this.elements.openaiUrl ? this.elements.openaiUrl.value : existing.openaiUrl,
@@ -1368,7 +1646,7 @@ class VoiceAgentApp {
         }
 
         // Ensure backend-specific fields visibility matches the new backend.
-        this.updateBackendVisibility(newSettings.llmBackend || 'ollama');
+        this.updateBackendVisibility(newSettings.llmBackend || 'lmstudio');
         
         // Send to server
         if (this.isConnected) {
@@ -1380,6 +1658,12 @@ class VoiceAgentApp {
                 wakeWordEnabled: !!newSettings.wakeWordEnabled,
                 wakeWord: newSettings.wakeWord,
                 bargeInEnabled: newSettings.bargeInEnabled !== false,
+                bargeInThreshold: newSettings.bargeInThreshold,
+                bargeInMinSpeechMs: newSettings.bargeInMinSpeechMs,
+                // TTS
+                ttsEngine: newSettings.ttsEngine,
+                emitEmotionTags: !!newSettings.emitEmotionTags,
+                cloneSpeakerWav: newSettings.cloneSpeakerWav,
                 // Backend settings
                 llmBackend: newSettings.llmBackend,
                 ollamaUrl: newSettings.ollamaUrl,
@@ -1391,6 +1675,9 @@ class VoiceAgentApp {
         }
         
         showSuccess('Settings saved');
+
+        // Keep Audio flyout bits up to date (visibility + label).
+        this.refreshAudioFlyoutUIFromSettings?.();
     }
     
     // ========================================
@@ -1404,9 +1691,21 @@ class VoiceAgentApp {
         this.updateSubsystemDerivedStatus({ chat: 'warn' });
         
         try {
-            // Cookie-session auth is the normal mode in Felix.
-            // Avoid overriding it with legacy token query params.
-            this.ws = new WebSocket(this.wsUrl);
+            // Get auth token from localStorage if available
+            const authToken = this._getAuthToken?.();
+            
+            // Add token to WebSocket URL as query parameter
+            const url = new URL(this.wsUrl);
+            if (authToken) {
+                url.searchParams.append('token', authToken);
+            }
+            
+            // Playwright tests may inject a controllable mock WebSocket under a known global.
+            // Prefer it if present so tests can deterministically drive UI via emitMessage().
+            const MockWS = window.__DominoMockWebSocket || window.__FelixMockWebSocket || window.__MockWebSocket;
+            const WebSocketCtor = (typeof MockWS === 'function' && Array.isArray(MockWS.instances)) ? MockWS : WebSocket;
+
+            this.ws = new WebSocketCtor(url.toString());
             this.ws.binaryType = 'arraybuffer';  // Ensure binary data is sent/received as ArrayBuffer
             
             this.ws.onopen = () => {
@@ -1418,9 +1717,9 @@ class VoiceAgentApp {
                 this.updateSubsystemDerivedStatus({ chat: 'good' });
                 
                 // Reset audio state on connect/reconnect to prevent stale isPlaying flag
-                console.log('[Felix] WebSocket connected, resetting audio state. isPlaying was:', this.audioHandler.isPlaying);
+                console.log('[Domino] WebSocket connected, resetting audio state. isPlaying was:', this.audioHandler.isPlaying);
                 this.audioHandler.stopPlayback();
-                console.log('[Felix] After stopPlayback, isPlaying is:', this.audioHandler.isPlaying);
+                console.log('[Domino] After stopPlayback, isPlaying is:', this.audioHandler.isPlaying);
                 
                 // Send initial settings (including backend config)
                 const settings = getAllSettings();
@@ -1429,6 +1728,15 @@ class VoiceAgentApp {
                     voice: settings.voice,
                     model: settings.model,
                     voiceSpeed: settings.voiceSpeed / 100,  // Send as multiplier
+                    wakeWordEnabled: !!settings.wakeWordEnabled,
+                    wakeWord: settings.wakeWord,
+                    bargeInEnabled: settings.bargeInEnabled !== false,
+                    bargeInThreshold: settings.bargeInThreshold,
+                    bargeInMinSpeechMs: settings.bargeInMinSpeechMs,
+                    // TTS
+                    ttsEngine: settings.ttsEngine,
+                    emitEmotionTags: !!settings.emitEmotionTags,
+                    cloneSpeakerWav: settings.cloneSpeakerWav,
                     llmBackend: settings.llmBackend,
                     ollamaUrl: settings.ollamaUrl,
                     lmstudioUrl: settings.lmstudioUrl,
@@ -1539,16 +1847,44 @@ class VoiceAgentApp {
                     }
                     break;
                 case 'error':
-                    this.handleError(message.message);
+                    this.handleError(message.message || message.error || 'Unknown error');
                     break;
                 case 'audio':
                     const audioData = base64ToArrayBuffer(message.data);
                     this.audioHandler.playAudio(audioData);
-                    // Start safety timeout in case playback doesn't complete normally
-                    this.startPlaybackTimeout(30000);
+                    // Start safety timeout in case playback doesn't complete normally.
+                    // Use WAV duration when possible to avoid getting stuck "speaking".
+                    {
+                        const durMs = this.audioHandler?.estimateWavDurationMs?.(audioData);
+                        const timeoutMs = Math.max(3000, Math.min(60000, (durMs || 15000) + 2000));
+                        this.startPlaybackTimeout(timeoutMs);
+                    }
                     break;
                 case 'settings_updated':
                     // Server confirmed settings change
+                    // Also reconcile any server-side overrides (e.g., unavailable voice fallback).
+                    try {
+                        if (message.voice) setSetting('voice', message.voice);
+                        if (typeof message.voiceSpeed === 'number' && isFinite(message.voiceSpeed)) {
+                            setSetting('voiceSpeed', Math.round(message.voiceSpeed * 100));
+                        }
+                        if (message.ttsEngine) setSetting('ttsEngine', message.ttsEngine);
+                        if (typeof message.emitEmotionTags === 'boolean') setSetting('emitEmotionTags', message.emitEmotionTags);
+                        if (typeof message.cloneSpeakerWav === 'string') setSetting('cloneSpeakerWav', message.cloneSpeakerWav);
+                        if (typeof message.wakeWordEnabled === 'boolean') setSetting('wakeWordEnabled', message.wakeWordEnabled);
+                        if (typeof message.wakeWord === 'string' && message.wakeWord.trim()) setSetting('wakeWord', message.wakeWord.trim());
+                        if (typeof message.bargeInEnabled === 'boolean') setSetting('bargeInEnabled', message.bargeInEnabled);
+                        if (typeof message.bargeInThreshold === 'number' && isFinite(message.bargeInThreshold)) setSetting('bargeInThreshold', message.bargeInThreshold);
+                        if (typeof message.bargeInMinSpeechMs === 'number' && isFinite(message.bargeInMinSpeechMs)) setSetting('bargeInMinSpeechMs', message.bargeInMinSpeechMs);
+                    } catch {
+                        // Ignore reconciliation errors.
+                    }
+
+                    // Refresh UI elements that depend on settings.
+                    this.updateUIFromSettings();
+                    this.refreshVoiceSelectOptions();
+                    this.refreshAudioFlyoutUIFromSettings?.();
+
                     if (message.llmBackend && message.model) {
                         const backendLabel = message.llmBackend === 'lmstudio' ? 'LM Studio' : 
                                             message.llmBackend === 'openai' ? 'OpenAI' : 'Ollama';
@@ -1557,6 +1893,10 @@ class VoiceAgentApp {
                             this.elements.modelName.textContent = message.model.split(':')[0];
                         }
                     }
+                    break;
+
+                case 'settings_warning':
+                    showInfo(message.message || 'Settings updated with a warning');
                     break;
             }
         } catch (error) {
@@ -1776,6 +2116,11 @@ class VoiceAgentApp {
     handleFlyoutMessage(message) {
         // Canonical shape: { type:'flyout', moduleId, payload, ... }
         if (message && typeof message.moduleId === 'string') {
+            // Flyouts are restricted to an explicit allowlist.
+            if (!this._isAllowedFlyoutModuleId(message.moduleId)) {
+                console.warn('Blocked non-allowlisted flyout message', message.moduleId);
+                return;
+            }
             // Plugin renderer path
             if (this.flyoutRenderers && this.flyoutRenderers.has(message.moduleId)) {
                 this.showPluginFlyout(message.moduleId, message.payload || {}, { title: message.title || message.moduleId });
@@ -1805,7 +2150,7 @@ class VoiceAgentApp {
         switch (moduleId) {
             case 'core.browser':
             case 'core.preview': {
-                const url = typeof p.url === 'string' ? p.url : (typeof p === 'string' ? p : null);
+                const url = typeof p.dataUrl === 'string' ? p.dataUrl : (typeof p.url === 'string' ? p.url : (typeof p === 'string' ? p : null));
                 if (!url) return null;
                 return { type: moduleId === 'core.preview' ? 'preview' : 'browser', content: url };
             }
@@ -1899,7 +2244,7 @@ class VoiceAgentApp {
     // ========================================
     
     handleOrbClick() {
-        console.log('[Felix] Orb clicked! isListening:', this.isListening);
+        console.log('[Domino] Orb clicked! isListening:', this.isListening);
         if (this.isListening) {
             this.stopListening();
         } else {
@@ -1908,20 +2253,22 @@ class VoiceAgentApp {
     }
     
     async startListening() {
-        console.log('[Felix] startListening called, isConnected:', this.isConnected);
+        console.log('[Domino] startListening called, isConnected:', this.isConnected);
         if (!this.isConnected) {
             showError('Not connected to server');
             return;
         }
         
         try {
-            console.log('[Felix] Starting audio recording...');
+            // Unlock TTS playback in a user gesture context to avoid autoplay blocking.
+            await this.audioHandler?.unlockPlayback?.();
+            console.log('[Domino] Starting audio recording...');
             await this.audioHandler.startRecording();
             this.isListening = true;
             this.updateSubsystemDerivedStatus({ stt: 'good' });
             
             this.elements.orb?.classList.add('active');
-            console.log('[Felix] Sending start_listening to server');
+            console.log('[Domino] Sending start_listening to server');
             this.send({ type: 'start_listening' });
             this.startVisualization();
         } catch (error) {
@@ -1945,7 +2292,7 @@ class VoiceAgentApp {
         const isRecording = this.audioHandler.isRecording;
         
         // Debug: log every audio send
-        console.log('[Felix] sendAudio called:', 
+        console.log('[Domino] sendAudio called:', 
             'dataSize=' + pcmData.length,
             'isListening=' + this.isListening, 
             'isConnected=' + this.isConnected,
@@ -1954,7 +2301,7 @@ class VoiceAgentApp {
         
         // Check connection
         if (!this.isConnected) {
-            console.log('[Felix] Not connected, skipping audio');
+            console.log('[Domino] Not connected, skipping audio');
             return;
         }
         
@@ -1966,7 +2313,7 @@ class VoiceAgentApp {
         // If barge-in is enabled, also stream during TTS playback to allow voice interrupts.
         const shouldStream = this.isListening || (bargeInEnabled && isPlaying);
         if (!shouldStream) {
-            console.log('[Felix] Not listening and barge-in disabled, skipping audio');
+            console.log('[Domino] Not listening and barge-in disabled, skipping audio');
             return;
         }
 
@@ -1981,7 +2328,7 @@ class VoiceAgentApp {
         packet[0] = isTTSPlaying;
         packet.set(new Uint8Array(pcmData.buffer), 1);
         
-        console.log('[Felix] Sending audio packet, size=' + packet.length);
+        console.log('[Domino] Sending audio packet, size=' + packet.length);
         this.ws.send(packet.buffer);
     }
 
@@ -1990,7 +2337,7 @@ class VoiceAgentApp {
         try {
             this.audioHandler?.stopPlayback?.();
         } catch (e) {
-            console.warn('[Felix] stopPlayback failed:', e);
+            console.warn('[Domino] stopPlayback failed:', e);
         }
 
         // Clear speak state (message-level speak action)
@@ -2673,6 +3020,9 @@ class VoiceAgentApp {
         this.elements.flyoutContainer?.classList.add('open');
         this.elements.mainContent?.classList.add('flyout-open');
         
+        // Enable 3-column layout for Tahoe themes when flyout opens
+        this.updateThreeColumnLayout(true);
+        
         document.querySelectorAll('.flyout-tab').forEach(tab => {
             tab.classList.toggle('active', tab.dataset.flyout === type);
         });
@@ -2683,6 +3033,7 @@ class VoiceAgentApp {
             code: { title: 'Code Editor', icon: 'code', showUrlBar: false },
             terminal: { title: 'Terminal', icon: 'terminal', showUrlBar: false },
             preview: { title: 'Preview', icon: 'preview', showUrlBar: true },
+            images: { title: 'Images', icon: 'preview', showUrlBar: false },
             audio: { title: 'Audio', icon: 'audio', showUrlBar: false },
             history: { title: 'Conversation History', icon: 'history', showUrlBar: false },
             music: { title: 'Music', icon: 'music', showUrlBar: false },
@@ -2696,8 +3047,8 @@ class VoiceAgentApp {
             if (this.elements.flyoutUrlBar) this.elements.flyoutUrlBar.style.display = config.showUrlBar ? 'flex' : 'none';
         }
         
-        // Some flyout renderers (especially legacy ones) can accidentally detach
-        // the tab strip. Re-attach it defensively so Calendar never loses tabs.
+        // Some flyout renderers can accidentally detach the tab strip.
+        // Re-attach it defensively to its intended location.
         this.ensureFlyoutTabsMounted();
 
         this.setFlyoutContent(type);
@@ -2712,15 +3063,19 @@ class VoiceAgentApp {
             this.elements.flyoutTabs = tabs;
         }
 
-        // Expected structure: #flyoutContainer > .flyout-header > #flyoutTabs
+        // Intended structure in index.html: #mainContent contains #flyoutContainer and #flyoutTabs as siblings.
+        // Never move tabs into the flyout header; doing so makes them disappear when the flyout closes.
+        const main = this.elements.mainContent || document.getElementById('mainContent');
+        if (!main) return;
+
         const container = this.elements.flyoutContainer || document.getElementById('flyoutContainer');
-        if (!container) return;
-
-        const header = container.querySelector('.flyout-header');
-        if (!header) return;
-
-        if (tabs.parentElement !== header) {
-            header.insertBefore(tabs, header.firstChild);
+        if (tabs.parentElement !== main) {
+            if (container && container.parentElement === main) {
+                // Keep ordering: place tabs right after the flyout container.
+                main.insertBefore(tabs, container.nextSibling);
+            } else {
+                main.appendChild(tabs);
+            }
         }
     }
     
@@ -2731,6 +3086,9 @@ class VoiceAgentApp {
         }
         this.elements.flyoutContainer?.classList.remove('open');
         this.elements.mainContent?.classList.remove('flyout-open');
+        
+        // Disable 3-column layout when flyout closes
+        this.updateThreeColumnLayout(false);
 
         // Defensive: some flyout implementations (notably Preview/iframe-based)
         // can disturb the flyout header DOM. Closing should never remove the
@@ -2740,6 +3098,38 @@ class VoiceAgentApp {
         document.querySelectorAll('.flyout-tab').forEach(tab => {
             tab.classList.remove('active');
         });
+
+        // The calendar flyout shell is intentionally kept mounted to preserve
+        // controls/state between switches. Ensure it can't visually bleed into
+        // other flyouts after closing.
+        const calendarShell = document.getElementById('flyoutCalendar');
+        if (calendarShell) calendarShell.style.display = 'none';
+    }
+    
+    /**
+     * Toggle 3-column layout for Tahoe themes.
+     * When enabled: sidebar | main | flyout
+     * @param {boolean} enable - Whether to enable or disable 3-column layout
+     */
+    updateThreeColumnLayout(enable) {
+        const theme = document.documentElement.dataset.theme || '';
+        const isTahoe = theme.startsWith('tahoe');
+        const appContainer = document.getElementById('appContainer');
+        const sidebar = document.getElementById('historySidebar');
+        
+        if (!appContainer) return;
+        
+        // Only enable 3-column layout for Tahoe themes on wider screens
+        const isWideEnough = window.innerWidth >= 1200;
+        const shouldEnable = enable && isTahoe && isWideEnough;
+        
+        if (shouldEnable) {
+            appContainer.classList.add('three-column-layout');
+            if (sidebar) sidebar.style.display = 'flex';
+        } else {
+            appContainer.classList.remove('three-column-layout');
+            if (sidebar) sidebar.style.display = 'none';
+        }
     }
     
     setFlyoutContent(type) {
@@ -2776,6 +3166,10 @@ class VoiceAgentApp {
 
     // Clear any leftover inline display styles from other flyouts.
     if (musicPanel && musicPanel.style) musicPanel.style.display = '';
+
+    // Calendar shell is kept mounted; hide it unless we're actively viewing it.
+    const calendarShell = document.getElementById('flyoutCalendar');
+    if (calendarShell) calendarShell.style.display = (type === 'calendar') ? 'block' : 'none';
         
     // No iframe by default (we fully rebuild dynamic content per flyout)
         
@@ -2807,7 +3201,7 @@ class VoiceAgentApp {
                     const iframe = document.createElement('iframe');
                     iframe.className = 'flyout-browser';
                     iframe.id = 'flyoutKnowledge';
-                    iframe.src = 'http://127.0.0.1:4173';
+                    iframe.src = '/static/knowledge.html';
                     content.appendChild(iframe);
                 }
                 break;
@@ -2849,6 +3243,12 @@ class VoiceAgentApp {
                 // Ensure Playwright-visible: some layouts only toggle the `.hidden` class.
                 if (musicPanel) musicPanel.style.display = 'block';
 
+                // Re-render the music panel UI from localStorage each time we open it.
+                // This ensures state persists across flyout switches.
+                if (typeof window.initLocalLibraryQueue === 'function') {
+                    window.initLocalLibraryQueue();
+                }
+
                 // If the static markup ever went missing and we fell back to a minimal
                 // shell, the Music flyout looks "empty" (now-playing only). A full page
                 // reload restores the original index.html markup.
@@ -2867,6 +3267,8 @@ class VoiceAgentApp {
                 // don't rebuild it unless necessary.
                 if (!document.getElementById('flyoutCalendar')) {
                     this.renderCalendarFlyout();
+                    const calendarShell = document.getElementById('flyoutCalendar');
+                    if (calendarShell) calendarShell.style.display = 'block';
                 } else {
                     // Re-cache elements in case something else moved nodes around.
                     this.elements.calendarList = document.getElementById('calendarList');
@@ -2884,6 +3286,161 @@ class VoiceAgentApp {
                     this.elements.calendarMonthToday = document.getElementById('calendarMonthToday');
                 }
                 break;
+
+            case 'images':
+                this.renderImagesFlyout();
+                break;
+        }
+    }
+
+    _getAuthToken() {
+        try {
+            const primaryKey = 'dominoAuthToken';
+            const legacyKey = 'felixAuthToken';
+
+            const primary = localStorage.getItem(primaryKey);
+            const legacy = localStorage.getItem(legacyKey);
+
+            // One-way migration: if we only have the legacy token, copy it forward.
+            if (!primary && legacy) {
+                try { localStorage.setItem(primaryKey, legacy); } catch {}
+            }
+
+            return primary || legacy || localStorage.getItem('access_token');
+        } catch {
+            return null;
+        }
+    }
+
+    async _authedFetch(url, options = {}) {
+        const headers = new Headers(options.headers || undefined);
+        const token = this._getAuthToken();
+        if (token && !headers.has('Authorization')) {
+            headers.set('Authorization', `Bearer ${token}`);
+        }
+        return fetch(url, {
+            credentials: 'include',
+            ...options,
+            headers,
+        });
+    }
+
+    renderImagesFlyout() {
+        const content = this.elements.flyoutContent;
+        if (!content) return;
+
+        const wrapper = document.createElement('div');
+        wrapper.id = 'imagesPanel';
+        wrapper.className = 'images-panel';
+        wrapper.innerHTML = `
+            <div class="images-toolbar">
+                <button class="btn btn-secondary" id="imagesRefreshBtn">Refresh</button>
+            </div>
+            <div class="images-list" id="imagesList"></div>
+        `;
+        content.appendChild(wrapper);
+
+        const refreshBtn = document.getElementById('imagesRefreshBtn');
+        refreshBtn?.addEventListener('click', () => this.refreshImagesFlyout());
+
+        this.refreshImagesFlyout();
+    }
+
+    async refreshImagesFlyout() {
+        const listEl = document.getElementById('imagesList');
+        if (!listEl) return;
+
+        listEl.innerHTML = `<div class="images-empty">Loading…</div>`;
+
+        try {
+            const res = await this._authedFetch('/api/images?limit=50');
+            if (!res.ok) {
+                listEl.innerHTML = `<div class="images-empty">Failed to load images</div>`;
+                return;
+            }
+            const data = await res.json();
+            const images = Array.isArray(data?.images) ? data.images : [];
+            this._renderImagesList(listEl, images);
+        } catch (e) {
+            console.error('Failed to load images', e);
+            listEl.innerHTML = `<div class="images-empty">Failed to load images</div>`;
+        }
+    }
+
+    _renderImagesList(listEl, images) {
+        listEl.innerHTML = '';
+        if (!images.length) {
+            listEl.innerHTML = `<div class="images-empty">No images found</div>`;
+            return;
+        }
+
+        for (const img of images) {
+            const relPath = typeof img?.path === 'string' ? img.path : '';
+            const filename = typeof img?.filename === 'string' ? img.filename : relPath;
+            if (!relPath) continue;
+
+            const row = document.createElement('div');
+            row.className = 'images-entry';
+            row.dataset.imagePath = relPath;
+
+            const title = document.createElement('div');
+            title.className = 'images-title';
+            title.textContent = filename;
+
+            const actions = document.createElement('div');
+            actions.className = 'images-actions';
+            actions.innerHTML = `
+                <button class="btn btn-secondary btn-small" data-action="rename">Rename</button>
+                <button class="btn btn-secondary btn-small" data-action="delete">Delete</button>
+            `;
+
+            row.appendChild(title);
+            row.appendChild(actions);
+            listEl.appendChild(row);
+
+            actions.querySelector('button[data-action="rename"]')?.addEventListener('click', async () => {
+                const currentPath = row.dataset.imagePath;
+                if (!currentPath) return;
+                const newName = prompt('Rename image to:', filename);
+                if (!newName) return;
+
+                try {
+                    const resp = await this._authedFetch('/api/images/rename', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ path: currentPath, new_name: newName }),
+                    });
+                    if (!resp.ok) {
+                        console.warn('Rename failed', await resp.text().catch(() => ''));
+                    }
+                } catch (e) {
+                    console.error('Rename failed', e);
+                }
+
+                await this.refreshImagesFlyout();
+            });
+
+            actions.querySelector('button[data-action="delete"]')?.addEventListener('click', async () => {
+                const currentPath = row.dataset.imagePath;
+                if (!currentPath) return;
+                const ok = confirm('Delete this image?');
+                if (!ok) return;
+
+                try {
+                    const resp = await this._authedFetch('/api/images/delete', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ path: currentPath }),
+                    });
+                    if (!resp.ok) {
+                        console.warn('Delete failed', await resp.text().catch(() => ''));
+                    }
+                } catch (e) {
+                    console.error('Delete failed', e);
+                }
+
+                await this.refreshImagesFlyout();
+            });
         }
     }
 
@@ -2965,58 +3522,97 @@ class VoiceAgentApp {
         wrapper.className = 'flyout-calendar';
         wrapper.id = 'flyoutCalendar';
         wrapper.innerHTML = `
-            <div class="flyout-calendar-toolbar">
-                <div class="flyout-calendar-filters">
-                    <div class="setting inline">
-                        <label for="calendarFilterStart">From</label>
-                        <input type="datetime-local" id="calendarFilterStart">
+            <div class="calendar-hero">
+                <div class="calendar-hero-main">
+                    <p class="eyebrow">Schedule</p>
+                    <h2 class="calendar-hero-title">Keep the week tight</h2>
+                    <p class="calendar-hero-copy">Choose a window, see conflicts, and drop reminders without leaving the flow.</p>
+                    <div class="calendar-hero-filters">
+                        <div class="setting inline tight">
+                            <label for="calendarFilterStart">From</label>
+                            <input type="datetime-local" id="calendarFilterStart">
+                        </div>
+                        <div class="setting inline tight">
+                            <label for="calendarFilterEnd">To</label>
+                            <input type="datetime-local" id="calendarFilterEnd">
+                        </div>
+                        <button class="btn btn-secondary" id="calendarRefreshBtn">Refresh</button>
                     </div>
-                    <div class="setting inline">
-                        <label for="calendarFilterEnd">To</label>
-                        <input type="datetime-local" id="calendarFilterEnd">
+                </div>
+                <div class="calendar-hero-stats">
+                    <div class="calendar-stat">
+                        <span class="label">View</span>
+                        <span class="value">Month focus</span>
+                        <span class="hint">Navigate or jump to Today</span>
                     </div>
-                    <button class="btn btn-secondary" id="calendarRefreshBtn">Refresh</button>
+                    <div class="calendar-stat">
+                        <span class="label">Time</span>
+                        <span class="value">Local time</span>
+                        <span class="hint">Matches your browser clock</span>
+                    </div>
                 </div>
             </div>
 
-            <div class="flyout-calendar-split">
-                <div class="flyout-calendar-panel">
+            <div class="flyout-calendar-split calendar-balanced">
+                <div class="flyout-calendar-panel calendar-month-card">
                     <div class="calendar-month" id="calendarMonth">
                         <div class="calendar-month-header">
-                            <button class="btn btn-secondary btn-small" id="calendarMonthPrev" title="Previous month">‹</button>
-                            <div class="calendar-month-title" id="calendarMonthTitle">Month</div>
+                            <div class="calendar-month-title-block">
+                                <p class="eyebrow"><span id="calendarViewLabel">Month</span></p>
+                                <div class="calendar-month-title" id="calendarMonthTitle">Month</div>
+                            </div>
                             <div class="calendar-month-actions">
+                                <button class="btn btn-secondary btn-small" id="calendarViewToggle" title="Toggle week/month view">Week</button>
+                                <button class="btn btn-secondary btn-small" id="calendarMonthPrev" title="Previous">‹</button>
                                 <button class="btn btn-secondary btn-small" id="calendarMonthToday" title="Today">Today</button>
-                                <button class="btn btn-secondary btn-small" id="calendarMonthNext" title="Next month">›</button>
+                                <button class="btn btn-secondary btn-small" id="calendarMonthNext" title="Next">›</button>
                             </div>
                         </div>
-                        <div class="calendar-month-grid" id="calendarMonthGrid" role="grid" aria-label="Calendar month view"></div>
+                        <div class="calendar-month-grid" id="calendarMonthGrid" role="grid" aria-label="Calendar view"></div>
+                        <div class="calendar-legend">
+                            <span class="legend-dot today"></span> Today
+                            <span class="legend-dot selected"></span> Selected
+                        </div>
                     </div>
 
-                    <h3 class="calendar-agenda-title">Agenda</h3>
+                    <div class="calendar-panel-heading">
+                        <div>
+                            <p class="eyebrow">Agenda</p>
+                            <h3 class="calendar-agenda-title">Upcoming</h3>
+                        </div>
+                    </div>
                     <div class="calendar-list" id="calendarList"></div>
                 </div>
 
-                <div class="flyout-calendar-panel">
-                    <h3>Quick add</h3>
-                    <div class="setting">
-                        <label for="calendarNewType">Type</label>
-                        <select id="calendarNewType">
-                            <option value="appointment">Appointment</option>
-                            <option value="reminder">Reminder</option>
-                            <option value="note">Note</option>
-                        </select>
+                <div class="flyout-calendar-panel calendar-agenda-card">
+                    <div class="calendar-quickadd">
+                        <div class="calendar-quickadd-header">
+                            <p class="eyebrow">Quick add</p>
+                            <span class="microcopy">Save to your local calendar store</span>
+                        </div>
+                        <div class="calendar-quickadd-grid">
+                            <div class="setting">
+                                <label for="calendarNewType">Type</label>
+                                <select id="calendarNewType">
+                                    <option value="appointment">Appointment</option>
+                                    <option value="reminder">Reminder</option>
+                                    <option value="note">Note</option>
+                                </select>
+                            </div>
+                            <div class="setting">
+                                <label for="calendarNewTitle">Title</label>
+                                <input type="text" id="calendarNewTitle" placeholder="e.g., Demo review">
+                            </div>
+                            <div class="setting">
+                                <label for="calendarNewWhen">When (optional)</label>
+                                <input type="datetime-local" id="calendarNewWhen">
+                                <p class="setting-hint">Leave blank for notes. For reminders/appointments, pick a start time.</p>
+                            </div>
+                            <div class="setting quickadd-action">
+                                <button class="btn btn-primary" id="calendarNewSaveBtn">Add to list</button>
+                            </div>
+                        </div>
                     </div>
-                    <div class="setting">
-                        <label for="calendarNewTitle">Title</label>
-                        <input type="text" id="calendarNewTitle" placeholder="e.g., Dentist appointment">
-                    </div>
-                    <div class="setting">
-                        <label for="calendarNewWhen">When (optional)</label>
-                        <input type="datetime-local" id="calendarNewWhen">
-                        <p class="setting-hint">Leave blank for notes. For reminders/appointments, pick a start time.</p>
-                    </div>
-                    <button class="btn btn-primary" id="calendarNewSaveBtn">Add</button>
                 </div>
             </div>
         `;
@@ -3038,38 +3634,151 @@ class VoiceAgentApp {
         this.elements.calendarMonthPrev = document.getElementById('calendarMonthPrev');
         this.elements.calendarMonthNext = document.getElementById('calendarMonthNext');
         this.elements.calendarMonthToday = document.getElementById('calendarMonthToday');
+        this.elements.calendarViewToggle = document.getElementById('calendarViewToggle');
+        this.elements.calendarViewLabel = document.getElementById('calendarViewLabel');
 
-        // Month view state
+        // Calendar view state
         this.calendarSelectedDay = null; // YYYY-MM-DD
+        this.calendarViewMode = 'month'; // 'month' or 'week'
         const now = new Date();
         this.calendarMonthCursor = new Date(now.getFullYear(), now.getMonth(), 1);
+        this.calendarWeekCursor = this._getWeekStart(now);
+
+        // Default range: today through 30 days out so "Upcoming" is populated without a day click
+        const defaultStart = this._startOfDayLocal(now);
+        const defaultEnd = this._endOfDayLocal(new Date(defaultStart.getTime() + 30 * 24 * 60 * 60 * 1000));
+        if (this.elements.calendarFilterStart && !this.elements.calendarFilterStart.value) {
+            this.elements.calendarFilterStart.value = this._formatForDatetimeLocal(defaultStart);
+        }
+        if (this.elements.calendarFilterEnd && !this.elements.calendarFilterEnd.value) {
+            this.elements.calendarFilterEnd.value = this._formatForDatetimeLocal(defaultEnd);
+        }
 
         this.elements.calendarRefreshBtn?.addEventListener('click', () => this.refreshCalendar());
         this.elements.calendarNewSaveBtn?.addEventListener('click', () => this.createCalendarFromQuickAdd());
 
+        // View toggle
+        this.elements.calendarViewToggle?.addEventListener('click', () => {
+            this.calendarViewMode = this.calendarViewMode === 'month' ? 'week' : 'month';
+            this._updateCalendarViewUI();
+            this.renderCalendarView();
+        });
+
         this.elements.calendarMonthPrev?.addEventListener('click', () => {
-            const d = this.calendarMonthCursor;
-            this.calendarMonthCursor = new Date(d.getFullYear(), d.getMonth() - 1, 1);
-            this.renderCalendarMonth();
+            if (this.calendarViewMode === 'week') {
+                this.calendarWeekCursor = new Date(this.calendarWeekCursor.getTime() - 7 * 24 * 60 * 60 * 1000);
+            } else {
+                const d = this.calendarMonthCursor;
+                this.calendarMonthCursor = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+            }
+            this.renderCalendarView();
         });
         this.elements.calendarMonthNext?.addEventListener('click', () => {
-            const d = this.calendarMonthCursor;
-            this.calendarMonthCursor = new Date(d.getFullYear(), d.getMonth() + 1, 1);
-            this.renderCalendarMonth();
+            if (this.calendarViewMode === 'week') {
+                this.calendarWeekCursor = new Date(this.calendarWeekCursor.getTime() + 7 * 24 * 60 * 60 * 1000);
+            } else {
+                const d = this.calendarMonthCursor;
+                this.calendarMonthCursor = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+            }
+            this.renderCalendarView();
         });
         this.elements.calendarMonthToday?.addEventListener('click', () => {
             const t = new Date();
             this.calendarMonthCursor = new Date(t.getFullYear(), t.getMonth(), 1);
+            this.calendarWeekCursor = this._getWeekStart(t);
             this.calendarSelectedDay = this._formatYmd(t);
             this._applyDaySelectionToFilters();
-            this.renderCalendarMonth();
+            this.renderCalendarView();
             this.renderCalendarList();
         });
 
-        this.renderCalendarMonth();
+        this._updateCalendarViewUI();
+        this.renderCalendarView();
 
         // Initial load
         this.refreshCalendar();
+    }
+
+    _getWeekStart(date) {
+        const d = new Date(date);
+        const day = d.getDay();
+        d.setDate(d.getDate() - day);
+        d.setHours(0, 0, 0, 0);
+        return d;
+    }
+
+    _updateCalendarViewUI() {
+        const toggle = this.elements.calendarViewToggle;
+        const label = this.elements.calendarViewLabel;
+        if (this.calendarViewMode === 'week') {
+            if (toggle) toggle.textContent = 'Month';
+            if (label) label.textContent = 'Week';
+        } else {
+            if (toggle) toggle.textContent = 'Week';
+            if (label) label.textContent = 'Month';
+        }
+    }
+
+    renderCalendarView() {
+        if (this.calendarViewMode === 'week') {
+            this.renderCalendarWeek();
+        } else {
+            this.renderCalendarMonth();
+        }
+    }
+
+    renderCalendarWeek() {
+        const grid = this.elements.calendarMonthGrid;
+        const titleEl = this.elements.calendarMonthTitle;
+        if (!grid || !titleEl) return;
+
+        const weekStart = this.calendarWeekCursor;
+        const weekEnd = new Date(weekStart.getTime() + 6 * 24 * 60 * 60 * 1000);
+        
+        const startStr = weekStart.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+        const endStr = weekEnd.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+        titleEl.textContent = `${startStr} - ${endStr}`;
+
+        const todayYmd = this._formatYmd(new Date());
+        const selected = this.calendarSelectedDay;
+
+        const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+            .map(d => `<div class="calendar-month-weekday" role="columnheader">${d}</div>`)
+            .join('');
+
+        const cells = [];
+        for (let i = 0; i < 7; i++) {
+            const d = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + i);
+            const ymd = this._formatYmd(d);
+            const isToday = ymd === todayYmd;
+            const isSelected = selected && ymd === selected;
+
+            const cls = [
+                'calendar-month-day',
+                'in-month',
+                'week-view-day',
+                isToday ? 'is-today' : '',
+                isSelected ? 'is-selected' : '',
+            ].filter(Boolean).join(' ');
+
+            cells.push(
+                `<button type="button" class="${cls}" data-ymd="${ymd}" role="gridcell" aria-label="${d.toDateString()}">${d.getDate()}</button>`
+            );
+        }
+
+        grid.innerHTML = `${weekday}${cells.join('')}`;
+        grid.classList.add('week-view');
+
+        grid.querySelectorAll('button.calendar-month-day').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const ymd = btn.getAttribute('data-ymd');
+                if (!ymd) return;
+                this.calendarSelectedDay = ymd;
+                this._applyDaySelectionToFilters();
+                this.renderCalendarWeek();
+                this.refreshCalendar();
+            });
+        });
     }
 
     _formatYmd(d) {
@@ -3077,6 +3786,11 @@ class VoiceAgentApp {
         const mm = String(d.getMonth() + 1).padStart(2, '0');
         const dd = String(d.getDate()).padStart(2, '0');
         return `${yyyy}-${mm}-${dd}`;
+    }
+
+    _formatForDatetimeLocal(dt) {
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
     }
 
     _startOfDayLocal(d) {
@@ -3094,18 +3808,13 @@ class VoiceAgentApp {
         const start = this._startOfDayLocal(localDay);
         const end = this._endOfDayLocal(localDay);
 
-        const toLocalInput = (dt) => {
-            const pad = (n) => String(n).padStart(2, '0');
-            return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
-        };
-
-        if (this.elements.calendarFilterStart) this.elements.calendarFilterStart.value = toLocalInput(start);
-        if (this.elements.calendarFilterEnd) this.elements.calendarFilterEnd.value = toLocalInput(end);
+        if (this.elements.calendarFilterStart) this.elements.calendarFilterStart.value = this._formatForDatetimeLocal(start);
+        if (this.elements.calendarFilterEnd) this.elements.calendarFilterEnd.value = this._formatForDatetimeLocal(end);
 
         // Prefill quick add date (we leave time empty so user can choose)
         if (this.elements.calendarNewWhen && !this.elements.calendarNewWhen.value) {
             const noon = new Date(`${this.calendarSelectedDay}T12:00:00`);
-            this.elements.calendarNewWhen.value = toLocalInput(noon);
+            this.elements.calendarNewWhen.value = this._formatForDatetimeLocal(noon);
         }
     }
 
@@ -3345,102 +4054,146 @@ class VoiceAgentApp {
         const content = this.elements.flyoutContent;
         if (!content) return;
 
-        content.innerHTML = `
-            <div class="flyout-audio" id="flyoutAudio">
-                <div class="flyout-section">
-                    <h3>Playback</h3>
-
-                    <div class="setting">
-                        <label for="flyoutVolumeSlider">
-                            <span>Speaker Volume</span>
-                            <span class="setting-value" id="flyoutVolumeValue">80%</span>
-                        </label>
-                        <input type="range" id="flyoutVolumeSlider" min="0" max="100" value="80" class="slider">
+        const wrapper = document.createElement('div');
+        wrapper.className = 'flyout-audio';
+        wrapper.id = 'flyoutAudio';
+        wrapper.innerHTML = `
+                <div class="flyout-hero">
+                    <div class="flyout-hero-text">
+                        <p class="eyebrow">Audio control</p>
+                        <h2>Shape how Felix sounds</h2>
+                        <p class="microcopy">Tune playback, choose a voice, and set how quickly Felix yields the mic.</p>
                     </div>
-
-                    <div class="setting">
-                        <label for="flyoutVoiceSpeedSlider">
-                            <span>Voice Speed</span>
-                            <span class="setting-value" id="flyoutVoiceSpeedValue">1.0x</span>
-                        </label>
-                        <input type="range" id="flyoutVoiceSpeedSlider" min="50" max="200" value="100" class="slider">
-                        <div class="setting-hint" id="flyoutVoiceSpeedStops">0.5× · 0.75× · 1.0× · 1.25× · 1.5× · 2.0×</div>
-                    </div>
-
-                    <button class="btn btn-secondary test-audio-btn" id="flyoutTestAudioBtn">🔊 Test Audio</button>
-                </div>
-
-                <div class="flyout-section">
-                    <h3>Voice</h3>
-                    <div class="setting">
-                        <label for="flyoutVoiceSelect">Voice</label>
-                        <select id="flyoutVoiceSelect">
-                            <option value="amy">Amy (Female, Natural)</option>
-                            <option value="lessac">Lessac (Female, Expressive)</option>
-                            <option value="ryan">Ryan (Male, High Quality)</option>
-                        </select>
-                        <p class="setting-hint" id="flyoutVoiceHint">Voice list is loading…</p>
-                    </div>
-
-                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                        <button class="btn btn-secondary" id="flyoutPreviewVoiceBtn">Preview Voice</button>
-                        <button class="btn btn-secondary" id="flyoutResetVoiceBtn">Reset</button>
-                    </div>
-
-                    <div class="setting">
-                        <label for="flyoutEmotionSelect">Emotion</label>
-                        <select id="flyoutEmotionSelect" disabled>
-                            <option value="neutral">Neutral</option>
-                            <option value="happy">Happy</option>
-                            <option value="sad">Sad</option>
-                            <option value="angry">Angry</option>
-                            <option value="excited">Excited</option>
-                        </select>
-                        <p class="setting-hint">Emotion is coming soon (backend support needed).</p>
+                    <div class="flyout-hero-badges">
+                        <span class="pill soft">Real-time</span>
+                        <span class="pill soft">Low-latency</span>
+                        <span class="pill soft">Voice-aware</span>
                     </div>
                 </div>
 
-                <div class="flyout-section">
-                    <h3>Listening</h3>
+                <div class="flyout-grid audio-grid">
+                    <div class="flyout-section voice-block voice-main">
+                        <div class="flyout-section-header">
+                            <h3>Voice</h3>
+                            <div class="pill" id="flyoutVoiceStatus">Loading...</div>
+                        </div>
 
-                    <div class="setting">
-                        <label class="checkbox-label">
-                            <input type="checkbox" id="flyoutBargeInEnabled">
-                            Barge-in (allow speaking to interrupt Felix)
-                        </label>
-                        <p class="setting-hint">When enabled, Felix will stream mic audio during playback to detect interruptions. Disable this if speaker bleed or UI sounds cause false interrupts.</p>
+                        <div class="setting voice-row">
+                            <label for="flyoutVoiceSelect">Voice</label>
+                            <div class="voice-select-stack">
+                                <select id="flyoutVoiceSelect"></select>
+                                <div class="voice-actions">
+                                    <button class="ghost-button" id="flyoutVoiceRefreshBtn" title="Refresh voices">↻</button>
+                                    <button class="ghost-button" id="flyoutVoicePeekBtn" title="Show details">?</button>
+                                </div>
+                            </div>
+                            <p class="setting-hint" id="flyoutVoiceMeta">—</p>
+                        </div>
+
+                        <div class="setting">
+                            <label for="flyoutTtsEngineSelect">TTS Engine</label>
+                            <select id="flyoutTtsEngineSelect">
+                                <option value="piper">Piper (local)</option>
+                                <option value="clone">Clone (XTTS)</option>
+                            </select>
+                            <p class="setting-hint">Clone requires optional server dependencies and a reference .wav below.</p>
+                        </div>
+
+                        <div class="setting" id="flyoutCloneSpeakerWavRow">
+                            <label for="flyoutCloneSpeakerWavInput">Clone speaker WAV</label>
+                            <input type="file" id="flyoutCloneSpeakerWavInput" accept=".wav,audio/wav,audio/x-wav">
+                            <p class="setting-hint" id="flyoutCloneSpeakerWavStatus">Upload a .wav reference (required for Clone)</p>
+                        </div>
+
+                        <div class="setting">
+                            <label class="flyout-checkbox">
+                                <input type="checkbox" id="flyoutEmitEmotionTags">
+                                Enable emotion tags (LLM)
+                            </label>
+                            <p class="setting-hint">Felix will prefix speech with an emotion tag like [HAPPY] or [NEUTRAL].</p>
+                        </div>
                     </div>
 
-                    <div class="setting">
-                        <label class="checkbox-label">
-                            <input type="checkbox" id="flyoutWakeWordEnabled">
-                            Wake word mode
-                        </label>
-                        <p class="setting-hint">When enabled, Felix won't listen until the wake word is detected.</p>
+                    <div class="flyout-section playback-card">
+                        <div class="flyout-section-header">
+                            <h3>Playback</h3>
+                            <span class="pill muted">Quick tune</span>
+                        </div>
+
+                        <div class="setting">
+                            <label for="flyoutVolumeSlider">
+                                <span>Speaker Volume</span>
+                                <span class="setting-value" id="flyoutVolumeValue">80%</span>
+                            </label>
+                            <input type="range" id="flyoutVolumeSlider" min="0" max="100" value="80" class="slider">
+                            <p class="setting-hint">Applies instantly so you can find the sweet spot.</p>
+                        </div>
+
+                        <div class="setting">
+                            <label for="flyoutVoiceSpeedSlider">
+                                <span>Voice Speed</span>
+                                <span class="setting-value" id="flyoutVoiceSpeedValue">1.0x</span>
+                            </label>
+                            <input type="range" id="flyoutVoiceSpeedSlider" min="50" max="200" value="100" class="slider">
+                            <p class="setting-hint">Slow for clarity; faster for snappier replies.</p>
+                        </div>
+
+                        <div class="inline-actions">
+                            <button class="btn btn-secondary" id="flyoutTestAudioBtn">🔊 Test</button>
+                            <span class="microcopy">Runs a short test phrase with the selected voice.</span>
+                        </div>
                     </div>
 
-                    <div class="setting" id="flyoutWakeWordRow">
-                        <label for="flyoutWakeWord">Wake word</label>
-                        <input type="text" id="flyoutWakeWord" placeholder="e.g. felix">
+                    <div class="flyout-section listening-card">
+                        <div class="flyout-section-header">
+                            <h3>Listening</h3>
+                            <span class="pill muted">Interrupt + wake</span>
+                        </div>
+
+                        <div class="setting">
+                            <label class="flyout-checkbox">
+                                <input type="checkbox" id="flyoutBargeInEnabled">
+                                Barge-in (interrupt during playback)
+                            </label>
+                            <p class="setting-hint">Streams mic audio during playback to catch you saying “wait”. Turn off if speaker bleed causes false triggers.</p>
+                        </div>
+
+                        <div class="setting">
+                            <label for="flyoutBargeInThreshold">
+                                <span>Barge-in sensitivity</span>
+                                <span class="setting-value" id="flyoutBargeInThresholdValue">0.50</span>
+                            </label>
+                            <input type="range" id="flyoutBargeInThreshold" min="0" max="100" value="50" class="slider">
+                            <p class="setting-hint">Higher = interrupts more easily.</p>
+                        </div>
+
+                        <div class="setting">
+                            <label for="flyoutBargeInMinSpeechMs">
+                                <span>Min speech time</span>
+                                <span class="setting-value" id="flyoutBargeInMinSpeechMsValue">150 ms</span>
+                            </label>
+                            <input type="range" id="flyoutBargeInMinSpeechMs" min="50" max="2000" step="10" value="150" class="slider">
+                            <p class="setting-hint">Ignore ultra-short blips; raise if your room is noisy.</p>
+                        </div>
+
+                        <div class="setting">
+                            <label class="flyout-checkbox">
+                                <input type="checkbox" id="flyoutWakeWordEnabled">
+                                Wake word mode
+                            </label>
+                            <p class="setting-hint">Felix will wait for the wake word before listening.</p>
+                        </div>
+
+                        <div class="setting" id="flyoutWakeWordRow">
+                            <label for="flyoutWakeWord">Wake word</label>
+                            <input type="text" id="flyoutWakeWord" placeholder="e.g. felix">
+                        </div>
                     </div>
                 </div>
 
-                <div class="flyout-section">
-                    <h3>Voice Cloning</h3>
-                    <div class="setting">
-                        <label class="checkbox-label">
-                            <input type="checkbox" id="flyoutVoiceCloningToggle" disabled>
-                            Enable voice cloning
-                        </label>
-                        <p class="setting-hint">Voice cloning is coming soon (backend support needed).</p>
-                    </div>
-                    <div class="setting">
-                        <label for="flyoutCloneReference">Reference audio / profile</label>
-                        <input type="text" id="flyoutCloneReference" placeholder="(future) /path/to/reference.wav or profile id" disabled>
-                    </div>
-                </div>
-            </div>
         `;
+
+        content.appendChild(wrapper);
 
         // Re-cache dynamic elements
         this.elements.flyoutVolumeSlider = document.getElementById('flyoutVolumeSlider');
@@ -3448,22 +4201,27 @@ class VoiceAgentApp {
         this.elements.flyoutVoiceSpeedSlider = document.getElementById('flyoutVoiceSpeedSlider');
         this.elements.flyoutVoiceSpeedValue = document.getElementById('flyoutVoiceSpeedValue');
         this.elements.flyoutVoiceSelect = document.getElementById('flyoutVoiceSelect');
+        this.elements.flyoutVoiceStatus = document.getElementById('flyoutVoiceStatus');
+        this.elements.flyoutVoiceMeta = document.getElementById('flyoutVoiceMeta');
+        this.elements.flyoutVoiceRefreshBtn = document.getElementById('flyoutVoiceRefreshBtn');
+        this.elements.flyoutVoicePeekBtn = document.getElementById('flyoutVoicePeekBtn');
         this.elements.flyoutTestAudioBtn = document.getElementById('flyoutTestAudioBtn');
-        this.elements.flyoutPreviewVoiceBtn = document.getElementById('flyoutPreviewVoiceBtn');
-    this.elements.flyoutResetVoiceBtn = document.getElementById('flyoutResetVoiceBtn');
-        this.elements.flyoutVoiceHint = document.getElementById('flyoutVoiceHint');
-        this.elements.flyoutVoiceCloningToggle = document.getElementById('flyoutVoiceCloningToggle');
-        this.elements.flyoutCloneReference = document.getElementById('flyoutCloneReference');
-        this.elements.flyoutEmotionSelect = document.getElementById('flyoutEmotionSelect');
+        this.elements.flyoutTtsEngineSelect = document.getElementById('flyoutTtsEngineSelect');
+        this.elements.flyoutCloneSpeakerWavRow = document.getElementById('flyoutCloneSpeakerWavRow');
+        this.elements.flyoutCloneSpeakerWavInput = document.getElementById('flyoutCloneSpeakerWavInput');
+        this.elements.flyoutCloneSpeakerWavStatus = document.getElementById('flyoutCloneSpeakerWavStatus');
+        this.elements.flyoutEmitEmotionTags = document.getElementById('flyoutEmitEmotionTags');
     this.elements.flyoutBargeInEnabled = document.getElementById('flyoutBargeInEnabled');
+    this.elements.flyoutBargeInThreshold = document.getElementById('flyoutBargeInThreshold');
+    this.elements.flyoutBargeInThresholdValue = document.getElementById('flyoutBargeInThresholdValue');
+    this.elements.flyoutBargeInMinSpeechMs = document.getElementById('flyoutBargeInMinSpeechMs');
+    this.elements.flyoutBargeInMinSpeechMsValue = document.getElementById('flyoutBargeInMinSpeechMsValue');
     this.elements.flyoutWakeWordEnabled = document.getElementById('flyoutWakeWordEnabled');
     this.elements.flyoutWakeWord = document.getElementById('flyoutWakeWord');
     this.elements.flyoutWakeWordRow = document.getElementById('flyoutWakeWordRow');
 
         // Wire listeners
         this.elements.flyoutTestAudioBtn?.addEventListener('click', () => this.testAudio());
-    this.elements.flyoutPreviewVoiceBtn?.addEventListener('click', () => this.previewVoice());
-    this.elements.flyoutResetVoiceBtn?.addEventListener('click', () => this.resetTtsToDefaults());
 
         this.elements.flyoutVolumeSlider?.addEventListener('input', (e) => {
             const value = e.target.value;
@@ -3481,176 +4239,132 @@ class VoiceAgentApp {
             }
         });
 
+        this.elements.flyoutBargeInThreshold?.addEventListener('input', (e) => {
+            const value = Number(e.target.value || 0);
+            const thr = Math.max(0, Math.min(1, value / 100));
+            if (this.elements.flyoutBargeInThresholdValue) {
+                this.elements.flyoutBargeInThresholdValue.textContent = thr.toFixed(2);
+            }
+        });
+
+        this.elements.flyoutBargeInMinSpeechMs?.addEventListener('input', (e) => {
+            const value = parseInt(e.target.value || 150, 10);
+            if (this.elements.flyoutBargeInMinSpeechMsValue) {
+                this.elements.flyoutBargeInMinSpeechMsValue.textContent = `${value} ms`;
+            }
+        });
+
         // Persist on change (same as settings modal concept, but immediate)
-        // Voice persists via server-backed /api/tts/settings to keep per-user settings consistent.
-        this.elements.flyoutVoiceSelect?.addEventListener('change', async () => {
-            await this.persistTtsSettingsFromUI();
+        this.elements.flyoutVoiceSelect?.addEventListener('change', () => {
+            this.refreshVoiceMetaHint();
             this.handleSaveSettings();
         });
         this.elements.flyoutVolumeSlider?.addEventListener('change', () => this.handleSaveSettings());
-        this.elements.flyoutVoiceSpeedSlider?.addEventListener('change', async () => {
-            await this.persistTtsSettingsFromUI();
-            this.handleSaveSettings();
+        this.elements.flyoutVoiceSpeedSlider?.addEventListener('change', () => this.handleSaveSettings());
+        this.elements.flyoutTtsEngineSelect?.addEventListener('change', () => this.handleSaveSettings());
+        this.elements.flyoutEmitEmotionTags?.addEventListener('change', () => this.handleSaveSettings());
+
+        this.elements.flyoutVoiceRefreshBtn?.addEventListener('click', () => this.loadAvailableVoices(true));
+        this.elements.flyoutVoicePeekBtn?.addEventListener('click', () => this.showVoicePeek());
+
+        this.elements.flyoutCloneSpeakerWavInput?.addEventListener('change', async (e) => {
+            const input = e?.target;
+            const file = input?.files?.[0];
+            if (!file) return;
+
+            const fileName = String(file.name || 'file').trim();
+            const lowerName = fileName.toLowerCase();
+            const type = String(file.type || '').toLowerCase();
+            const isWav = lowerName.endsWith('.wav') || type === 'audio/wav' || type === 'audio/x-wav' || type === 'audio/wave' || type === 'audio/vnd.wave';
+
+            if (!isWav) {
+                if (this.elements.flyoutCloneSpeakerWavStatus) {
+                    this.elements.flyoutCloneSpeakerWavStatus.textContent = 'Please choose a .wav file';
+                }
+                showError('Clone speaker reference must be a .wav file');
+                if (input) input.value = '';
+                return;
+            }
+
+            if (this.elements.flyoutCloneSpeakerWavStatus) {
+                this.elements.flyoutCloneSpeakerWavStatus.textContent = `Uploading: ${fileName}`;
+            }
+
+            await this.uploadCloneSpeakerWav(file);
+
+            // Allow re-selecting the same file later.
+            if (input) input.value = '';
         });
 
     this.elements.flyoutBargeInEnabled?.addEventListener('change', () => this.handleSaveSettings());
+    this.elements.flyoutBargeInThreshold?.addEventListener('change', () => this.handleSaveSettings());
+    this.elements.flyoutBargeInMinSpeechMs?.addEventListener('change', () => this.handleSaveSettings());
     this.elements.flyoutWakeWordEnabled?.addEventListener('change', () => this.handleSaveSettings());
     this.elements.flyoutWakeWord?.addEventListener('change', () => this.handleSaveSettings());
 
+        // Populate voice options (best effort; uses cached /api/voices when available)
+        this.refreshVoiceSelectOptions();
         this.refreshAudioFlyoutUIFromSettings();
-
-        // Load per-user TTS settings and available voices from server (auth-gated).
-        // If auth is off or the server doesn't support it, we keep local defaults.
-        this.loadTtsSettingsAndVoices().catch(() => {});
     }
 
-    async fetchJsonOrThrow(url, options = {}) {
-        const resp = await fetch(url, { credentials: 'include', ...options });
-        if (!resp.ok) {
-            const err = new Error(`Request failed: ${resp.status}`);
-            err.status = resp.status;
-            throw err;
-        }
-        return resp.json();
-    }
-
-    async loadTtsSettingsAndVoices() {
-        // 1) voice catalog
+    async uploadCloneSpeakerWav(file) {
         try {
-            const voicesResp = await this.fetchJsonOrThrow('/api/voices');
-            const voices = Array.isArray(voicesResp.voices) ? voicesResp.voices : [];
-            if (voices.length && this.elements.flyoutVoiceSelect) {
-                this.elements.flyoutVoiceSelect.innerHTML = '';
-                for (const v of voices) {
-                    const opt = document.createElement('option');
-                    opt.value = v.id;
-                    const parts = [];
-                    if (v.name) parts.push(v.name);
-                    else parts.push(v.id);
-                    const meta = [v.language, v.gender, v.quality].filter(Boolean).join(' · ');
-                    if (meta) parts.push(`(${meta})`);
-                    opt.textContent = parts.join(' ');
-                    this.elements.flyoutVoiceSelect.appendChild(opt);
-                }
-                if (this.elements.flyoutVoiceHint) this.elements.flyoutVoiceHint.textContent = '';
-            }
-        } catch (e) {
-            // /api/voices is optional (older servers). Leave static list.
-            if (this.elements.flyoutVoiceHint) this.elements.flyoutVoiceHint.textContent = '';
-        }
+            const fd = new FormData();
+            fd.append('file', file);
 
-        // 2) per-user TTS settings
-        try {
-            const ttsResp = await this.fetchJsonOrThrow('/api/tts/settings');
-            const tts = ttsResp.tts || {};
-            const settings = getAllSettings();
-
-            // Local UI uses voiceSpeed as 50..200; server uses multiplier 0.5..2.0
-            const serverVoiceSpeed = typeof tts.speed === 'number' ? tts.speed : null;
-            const voiceSpeedUi = serverVoiceSpeed ? Math.round(serverVoiceSpeed * 100) : null;
-
-            const merged = {
-                ...settings,
-                voice: tts.voice || settings.voice,
-                voiceSpeed: voiceSpeedUi || settings.voiceSpeed,
-            };
-            saveSettings(merged);
-            this.refreshAudioFlyoutUIFromSettings();
-        } catch (e) {
-            // Auth-enabled servers will 401 until login; fall back silently.
-            if (e?.status === 401) {
-                // Keep it quiet; UI elsewhere already indicates auth-required for some features.
-                return;
-            }
-        }
-    }
-
-    async persistTtsSettingsFromUI() {
-        // Persist voice/speed via REST so it survives refresh and is shared across devices.
-        const voiceEl = this.elements.voiceSelect || this.elements.flyoutVoiceSelect;
-        const voiceSpeedEl = this.elements.voiceSpeedSlider || this.elements.flyoutVoiceSpeedSlider;
-
-        const voice = voiceEl?.value;
-        const voiceSpeed = voiceSpeedEl ? parseInt(voiceSpeedEl.value, 10) : null;
-        const speed = Number.isFinite(voiceSpeed) ? Math.max(0.5, Math.min(2.0, voiceSpeed / 100)) : null;
-
-        try {
-            await fetch('/api/tts/settings', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                credentials: 'include',
-                body: JSON.stringify({ voice, speed }),
-            });
-        } catch {
-            // Ignore failures (e.g., not logged in / older server).
-        }
-    }
-
-    async previewVoice() {
-        const voiceEl = this.elements.voiceSelect || this.elements.flyoutVoiceSelect;
-        const voiceSpeedEl = this.elements.voiceSpeedSlider || this.elements.flyoutVoiceSpeedSlider;
-
-        const voice = voiceEl?.value;
-        const voiceSpeed = voiceSpeedEl ? parseInt(voiceSpeedEl.value, 10) : 100;
-        const speed = Math.max(0.5, Math.min(2.0, voiceSpeed / 100));
-
-        try {
-            if (this.elements.flyoutPreviewVoiceBtn) {
-                this.elements.flyoutPreviewVoiceBtn.disabled = true;
-                this.elements.flyoutPreviewVoiceBtn.textContent = 'Generating…';
-            }
-            const resp = await fetch('/api/tts/preview', {
+            const resp = await fetch('/api/tts/clone/speaker_wav', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                body: fd,
                 credentials: 'include',
-                body: JSON.stringify({
-                    text: "Hi! I'm Felix. This is a voice preview.",
-                    voice,
-                    speed,
-                }),
             });
 
-            if (resp.status === 401) {
-                showError('Voice preview requires login');
+            if (!resp.ok) {
+                let message = resp.status === 401 ? 'Upload requires a session' : `Upload failed (${resp.status})`;
+                try {
+                    const err = await resp.json();
+                    const detail = err?.detail || err?.error || err?.message;
+                    if (typeof detail === 'string' && detail.trim()) {
+                        message = detail;
+                    }
+                } catch {
+                    // ignore parse errors
+                }
+
+                if (this.elements.flyoutCloneSpeakerWavStatus) {
+                    this.elements.flyoutCloneSpeakerWavStatus.textContent = 'Upload failed';
+                }
+                showError(message);
                 return;
             }
-            if (!resp.ok) {
-                throw new Error(`Preview failed: ${resp.status}`);
+
+            const data = await resp.json();
+            if (!data?.path) {
+                showError('Upload failed');
+                return;
             }
 
-            const wav = await resp.arrayBuffer();
-            // Let the existing audio pipeline play it.
-            this.audioHandler.playAudio(wav);
+            setSetting('cloneSpeakerWav', data.path);
+            // Ask user to name this clone voice; fall back to existing label if prompt is skipped.
+            try {
+                const existing = getSetting('cloneSpeakerLabel') || '';
+                const label = window.prompt('Name this cloned voice', existing || 'My clone');
+                if (label && typeof label === 'string' && label.trim()) {
+                    setSetting('cloneSpeakerLabel', label.trim());
+                }
+            } catch {
+                // ignore prompt failures (e.g., blocked)
+            }
+            this.refreshAudioFlyoutUIFromSettings();
+            this.handleSaveSettings();
+            this.refreshVoiceSelectOptions();
+            showSuccess('Clone WAV uploaded');
         } catch (e) {
-            console.error('tts_preview_failed', e);
-            showError('Voice preview failed');
-        } finally {
-            if (this.elements.flyoutPreviewVoiceBtn) {
-                this.elements.flyoutPreviewVoiceBtn.disabled = false;
-                this.elements.flyoutPreviewVoiceBtn.textContent = 'Preview Voice';
+            console.error('clone_wav_upload_failed', e);
+            if (this.elements.flyoutCloneSpeakerWavStatus) {
+                this.elements.flyoutCloneSpeakerWavStatus.textContent = 'Upload failed';
             }
+            showError('Upload failed');
         }
-    }
-
-    async resetTtsToDefaults() {
-        // Reset server-backed TTS settings (best effort), then refresh local UI.
-        try {
-            await fetch('/api/tts/settings', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                credentials: 'include',
-                body: JSON.stringify({
-                    voice: 'amy',
-                    speed: 1.0,
-                }),
-            });
-        } catch {
-            // Ignore failures (e.g., not logged in / older server).
-        }
-
-        const settings = getAllSettings();
-        saveSettings({ ...settings, voice: 'amy', voiceSpeed: 100 });
-        this.refreshAudioFlyoutUIFromSettings();
     }
 
     refreshAudioFlyoutUIFromSettings() {
@@ -3658,6 +4372,7 @@ class VoiceAgentApp {
 
         if (this.elements.flyoutVoiceSelect) {
             this.elements.flyoutVoiceSelect.value = settings.voice;
+            this.refreshVoiceMetaHint();
         }
         if (this.elements.flyoutVolumeSlider) {
             this.elements.flyoutVolumeSlider.value = settings.volume;
@@ -3676,6 +4391,23 @@ class VoiceAgentApp {
             this.elements.flyoutBargeInEnabled.checked = settings.bargeInEnabled !== false;
         }
 
+        if (this.elements.flyoutBargeInThreshold) {
+            const thr = (typeof settings.bargeInThreshold === 'number') ? settings.bargeInThreshold : 0.5;
+            this.elements.flyoutBargeInThreshold.value = Math.round(Math.max(0, Math.min(1, thr)) * 100);
+        }
+        if (this.elements.flyoutBargeInThresholdValue) {
+            const thr = (typeof settings.bargeInThreshold === 'number') ? settings.bargeInThreshold : 0.5;
+            this.elements.flyoutBargeInThresholdValue.textContent = Math.max(0, Math.min(1, thr)).toFixed(2);
+        }
+        if (this.elements.flyoutBargeInMinSpeechMs) {
+            const ms = parseInt(settings.bargeInMinSpeechMs ?? 150, 10);
+            this.elements.flyoutBargeInMinSpeechMs.value = String(Math.min(2000, Math.max(50, Number.isFinite(ms) ? ms : 150)));
+        }
+        if (this.elements.flyoutBargeInMinSpeechMsValue) {
+            const ms = parseInt(settings.bargeInMinSpeechMs ?? 150, 10);
+            this.elements.flyoutBargeInMinSpeechMsValue.textContent = `${Math.min(2000, Math.max(50, Number.isFinite(ms) ? ms : 150))} ms`;
+        }
+
         if (this.elements.flyoutWakeWordEnabled) {
             this.elements.flyoutWakeWordEnabled.checked = !!settings.wakeWordEnabled;
         }
@@ -3687,10 +4419,39 @@ class VoiceAgentApp {
         if (this.elements.flyoutWakeWordRow) {
             this.elements.flyoutWakeWordRow.style.display = settings.wakeWordEnabled ? 'block' : 'none';
         }
+
+        if (this.elements.flyoutTtsEngineSelect) {
+            this.elements.flyoutTtsEngineSelect.value = settings.ttsEngine || 'piper';
+        }
+
+        if (this.elements.flyoutCloneSpeakerWavRow) {
+            const show = (settings.ttsEngine || 'piper') === 'clone';
+            this.elements.flyoutCloneSpeakerWavRow.style.display = show ? 'block' : 'none';
+        }
+        if (this.elements.flyoutCloneSpeakerWavStatus) {
+            const p = settings.cloneSpeakerWav;
+            const label = (typeof p === 'string' && p.trim()) ? p.split('/').pop() : '';
+            const customName = settings.cloneSpeakerLabel ? `“${settings.cloneSpeakerLabel}”` : '';
+            const base = label ? `Current: ${label}` : 'Upload a .wav reference (required for Clone)';
+            this.elements.flyoutCloneSpeakerWavStatus.textContent = customName ? `${base} · ${customName}` : base;
+        }
+
+        if (this.elements.flyoutEmitEmotionTags) {
+            this.elements.flyoutEmitEmotionTags.checked = !!settings.emitEmotionTags;
+        }
     }
     
     loadUrl(url) {
-        if (!url.startsWith('http')) {
+        if (
+            url.startsWith('data:') ||
+            url.startsWith('blob:') ||
+            url.startsWith('about:') ||
+            url.startsWith('/') ||
+            url.startsWith('http://') ||
+            url.startsWith('https://')
+        ) {
+            // keep as-is
+        } else {
             url = 'https://' + url;
         }
         const iframe = document.querySelector('.flyout-browser');
@@ -3701,29 +4462,51 @@ class VoiceAgentApp {
     
     showInFlyout(type, content) {
         this.openFlyout(type);
-        
-        setTimeout(() => {
+
+        const applyContent = () => {
             switch (type) {
                 case 'browser':
                 case 'preview':
                     if (this.elements.flyoutUrl) this.elements.flyoutUrl.value = content;
-                    this.loadUrl(content);
+                    // Defer iframe navigation by a tick so that if the flyout is immediately
+                    // replaced (e.g., browser -> code), we don't start a request that will be
+                    // immediately aborted.
+                    {
+                        const expectedType = type;
+                        const expectedContent = content;
+                        setTimeout(() => {
+                            if (this.currentFlyout !== expectedType) return;
+                            if (!document.querySelector('.flyout-browser')) return;
+                            this.loadUrl(expectedContent);
+                        }, 0);
+                    }
                     break;
                 case 'code':
-                    const codeEl = document.getElementById('flyoutCode');
-                    if (codeEl) {
-                        codeEl.innerHTML = this.formatCode(content);
+                    {
+                        const codeEl = document.getElementById('flyoutCode');
+                        if (codeEl) {
+                            codeEl.innerHTML = this.formatCode(content);
+                        }
                     }
                     break;
                 case 'terminal':
-                    const termEl = document.getElementById('flyoutTerminal');
-                    if (termEl) {
-                        termEl.innerHTML += `<div><span class="prompt">$</span> <span class="output">${escapeHtml(content)}</span></div>`;
-                        termEl.scrollTop = termEl.scrollHeight;
+                    {
+                        const termEl = document.getElementById('flyoutTerminal');
+                        if (termEl) {
+                            termEl.innerHTML += `<div><span class="prompt">$</span> <span class="output">${escapeHtml(content)}</span></div>`;
+                            termEl.scrollTop = termEl.scrollHeight;
+                        }
                     }
                     break;
             }
-        }, 100);
+        };
+
+        // Apply immediately; openFlyout() synchronously mounts the iframe.
+        // Fallback: retry next tick if the expected dynamic DOM isn't present yet.
+        applyContent();
+        if ((type === 'browser' || type === 'preview') && !document.querySelector('.flyout-browser')) {
+            setTimeout(applyContent, 0);
+        }
     }
     
     formatCode(code) {
@@ -3782,11 +4565,14 @@ class VoiceAgentApp {
     }
     
     // Test audio - sends request to server for TTS test
-    testAudio() {
+    async testAudio() {
         if (!this.isConnected) {
             showError('Not connected to server');
             return;
         }
+
+        // Ensure playback AudioContext is resumed in a user gesture path.
+        await this.audioHandler?.unlockPlayback?.();
         
         this.send({
             type: 'test_audio',
@@ -3800,9 +4586,13 @@ class VoiceAgentApp {
     // Text Input & Chat Features
     // ========================================
     
-    sendTextMessage() {
+    async sendTextMessage() {
         const text = this.elements.textInput?.value?.trim();
         if (!text || !this.isConnected) return;
+
+        // Unlock TTS playback in the send button's user gesture context.
+        // (Without this, some browsers will keep AudioContext suspended and audio will be silent.)
+        await this.audioHandler?.unlockPlayback?.();
         
         // Add to conversation UI (also adds to history)
         this.addMessage('user', text, true);
@@ -3926,6 +4716,11 @@ class VoiceAgentApp {
         // Mute/unmute TTS audio
         this.audioHandler.setMuted?.(this.isMuted);
 
+        // When unmuting, try to resume playback immediately (user gesture).
+        if (!this.isMuted) {
+            this.audioHandler?.unlockPlayback?.();
+        }
+
         // If muted, user won't hear TTS
         this.updateSubsystemDerivedStatus({ tts: this.isMuted ? 'warn' : 'good' });
         
@@ -3961,7 +4756,7 @@ class VoiceAgentApp {
             }
         } catch (err) {
             // History is a nice-to-have; don't break core chat.
-            console.debug('[Felix] Failed to load persisted history:', err);
+            console.debug('[Domino] Failed to load persisted history:', err);
         }
     }
     
@@ -4100,7 +4895,7 @@ class VoiceAgentApp {
                 showInfo('Started new chat');
             }
         } catch (err) {
-            console.debug('[Felix] startNewChatSession failed:', err);
+            console.debug('[Domino] startNewChatSession failed:', err);
             this.conversationHistory = [];
             this.persistedHistory = [];
             this.renderHistoryPanel();
@@ -4116,7 +4911,7 @@ class VoiceAgentApp {
         this.conversationHistory = [
             {
                 role: 'user',
-                text: 'Hey Felix — what can you do?',
+                text: 'Hey Domino — what can you do?',
                 timestamp: ts(-120000),
             },
             {
@@ -4159,7 +4954,15 @@ class VoiceAgentApp {
             // This endpoint is cookie-based in normal operation.
             // Always include credentials so we reliably see the logged-in user.
             // Also tolerate non-JSON responses (e.g., proxy/login HTML) to avoid breaking init.
-            const response = await fetch('/api/auth/user', { credentials: 'include' });
+            const headers = {};
+            try {
+                const token = this._getAuthToken?.();
+                if (token) headers['Authorization'] = `Bearer ${token}`;
+            } catch {
+                // ignore
+            }
+
+            const response = await fetch('/api/auth/user', { credentials: 'include', headers });
             
             if (response.status === 401) {
                 // Authentication is required but no token provided
@@ -4176,16 +4979,8 @@ class VoiceAgentApp {
             
             if (data.auth_enabled && !data.user) {
                 // Authentication is enabled but no user is logged in
-                // If we previously stored a token, it's now stale; clear to avoid WS/auth mismatch.
-                try { localStorage.removeItem('felixAuthToken'); } catch {}
                 this.showLoginModal();
                 return false;
-            }
-
-            // If cookie-auth is active (most common), we don't want a stale token in localStorage
-            // to override the session during WebSocket connection.
-            if (data.auth_enabled && data.user) {
-                try { localStorage.removeItem('felixAuthToken'); } catch {}
             }
             
             return true;
@@ -4242,13 +5037,22 @@ class VoiceAgentApp {
             
             // Prefer cookie-based auth; keep token only as a fallback if the server returns it.
             if (data && (data.access_token || data.token)) {
-                localStorage.setItem('felixAuthToken', data.access_token || data.token);
+                const token = data.access_token || data.token;
+                localStorage.setItem('dominoAuthToken', token);
+                try { localStorage.setItem('felixAuthToken', token); } catch {}
             } else {
+                try { localStorage.removeItem('dominoAuthToken'); } catch {}
                 try { localStorage.removeItem('felixAuthToken'); } catch {}
             }
             
-            // Close modal, hydrate user-specific modules, then connect.
+            // Close modal, sync user settings from server, then hydrate modules and connect.
             this.closeLoginModal();
+            
+            // Sync settings from server after login
+            await syncSettingsFromServer();
+            loadSettings();  // Reload into memory
+            this.updateUIFromSettings();
+            
             await this.loadUiModules();
             this.connect();
             
@@ -4286,8 +5090,10 @@ class VoiceAgentApp {
             
             // Prefer cookie-based auth; keep token only as a fallback if the server returns it.
             if (data && data.access_token) {
-                localStorage.setItem('felixAuthToken', data.access_token);
+                localStorage.setItem('dominoAuthToken', data.access_token);
+                try { localStorage.setItem('felixAuthToken', data.access_token); } catch {}
             } else {
+                try { localStorage.removeItem('dominoAuthToken'); } catch {}
                 try { localStorage.removeItem('felixAuthToken'); } catch {}
             }
             
@@ -4311,7 +5117,7 @@ class VoiceAgentApp {
 
 // Initialize app when DOM is ready
 document.addEventListener('DOMContentLoaded', () => {
-    console.log('[Felix] DOM loaded, initializing app...');
+    console.log('[Domino] DOM loaded, initializing app...');
     window.app = new VoiceAgentApp();
-    console.log('[Felix] App instance created:', window.app);
+    console.log('[Domino] App instance created:', window.app);
 });

@@ -29,8 +29,11 @@ class Settings(BaseSettings):
     ollama_max_tokens: int = Field(default=500, ge=1)
     
     # TTS Settings (Piper - local)
-    tts_engine: Literal["piper", "clone"] = Field(default="piper")
+    tts_engine: Literal["piper", "clone", "vibevoice"] = Field(default="piper")
     tts_voice: str = Field(default="amy", description="Voice: amy, lessac, ryan")
+
+    # VibeVoice (sidecar) settings
+    vibevoice_url: str = Field(default="http://localhost:9010", description="VibeVoice sidecar base URL")
     
     # Server Settings
     server_host: str = Field(default="0.0.0.0")
@@ -70,6 +73,14 @@ class Settings(BaseSettings):
     # Tool Tutor system
     enable_tool_tutor: bool = Field(default=True, description="Enable tool tutor learning system")
     tool_confidence_threshold: float = Field(default=0.7, ge=0, le=1, description="Confidence threshold for tool tutor examples")
+    
+    # ComfyUI integration
+    enable_comfy: bool = Field(default=False, description="Enable ComfyUI image generation")
+    comfy_url: str = Field(default="http://localhost:8188", description="ComfyUI API URL")
+    
+    # Sim AI integration
+    enable_sim: bool = Field(default=False, description="Enable Sim AI workflow integration")
+    sim_url: str = Field(default="http://localhost:3000", description="Sim AI API URL")
     
     class Config:
         env_file = ".env"

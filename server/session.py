@@ -49,6 +49,11 @@ class Session:
     last_activity: float = field(default_factory=time.time)
     speaking_started: float = 0.0  # When SPEAKING state began
     
+    # VAD speech detection state
+    saw_speech: bool = False
+    last_speaking: float = 0.0
+    silence_started: float = 0.0
+    
     def set_state(self, new_state: SessionState) -> None:
         """Update session state."""
         old_state = self.state

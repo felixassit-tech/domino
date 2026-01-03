@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Knowledge</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <style>
+    body { margin: 0; }
+  </style>
+</head>
+<body>
+  <div style="padding:16px; display:grid; gap:12px;">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+      <div>
+        <div style="font-weight:600; font-size:16px;">Knowledge</div>
+        <div style="font-size:12px; opacity:0.8; margin-top:2px;">Local semantic search over indexed docs.</div>
+      </div>
+    </div>
+
+    <div class="setting">
+      <label for="kbDataset">Dataset</label>
+      <select id="kbDataset"></select>
+      <div class="setting-hint" id="kbDatasetsHint"></div>
+    </div>
+
+    <div class="setting">
+      <label for="kbQuery">Search</label>
+      <div class="inline-controls">
+        <input id="kbQuery" type="text" placeholder="Ask a question…" style="flex:1;" />
+        <button class="btn secondary" type="button" id="kbSearchBtn">Search</button>
+      </div>
+      <div class="setting-hint" id="kbStatus" aria-live="polite"></div>
+    </div>
+
+    <div id="kbResults" style="display:grid; gap:10px;"></div>
+  </div>
+
+  <script>
+    const els = {
+      dataset: document.getElementById('kbDataset'),
+      datasetsHint: document.getElementById('kbDatasetsHint'),
+      query: document.getElementById('kbQuery'),
+      searchBtn: document.getElementById('kbSearchBtn'),
+      status: document.getElementById('kbStatus'),
+      results: document.getElementById('kbResults'),
+    };
+
+    function setStatus(text) {
+      els.status.textContent = text || '';
+    }
+
+    function escapeHtml(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    async function apiGet(url) {
+      const res = await fetch(url, { credentials: 'same-origin' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) {
+        const msg = data?.error || data?.detail || res.statusText || 'Request failed';
+        throw new Error(msg);
+      }
+      return data;
+    }
+
+    async function apiPost(url, body) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify(body || {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) {
+        const msg = data?.error || data?.detail || res.statusText || 'Request failed';
+        throw new Error(msg);
+      }
+      return data;
+    }
+
+    function renderResults(items) {
+      els.results.innerHTML = '';
+
+      if (!Array.isArray(items) || items.length === 0) {
+        els.results.innerHTML = '<div style="opacity:0.8; font-size:13px;">No results.</div>';
+        return;
+      }
+
+      for (const r of items) {
+        const title = escapeHtml(r.title || r.path || 'Result');
+        const snippet = escapeHtml(r.snippet || '');
+        const meta = [
+          r.dataset ? `KB: ${escapeHtml(r.dataset)}` : '',
+          typeof r.score === 'number' ? `Score: ${r.score.toFixed(3)}` : '',
+          r.path ? `Source: ${escapeHtml(r.path)}` : '',
+        ].filter(Boolean).join(' • ');
+
+        const card = document.createElement('div');
+        card.style.padding = '12px';
+        card.style.border = '1px solid var(--border-color)';
+        card.style.borderRadius = '12px';
+        card.style.background = 'var(--bg-secondary)';
+        card.innerHTML = `
+          <div style="font-weight:600; margin-bottom:6px;">${title}</div>
+          <div style="font-size:12px; opacity:0.8; margin-bottom:8px;">${meta}</div>
+          <div style="white-space:pre-wrap; font-size:13px; line-height:1.35;">${snippet}</div>
+        `;
+        els.results.appendChild(card);
+      }
+    }
+
+    async function loadDatasets() {
+      els.dataset.innerHTML = '';
+      els.datasetsHint.textContent = '';
+
+      try {
+        els.datasetsHint.textContent = 'Loading datasets…';
+        const data = await apiGet('/api/knowledge/datasets');
+        const datasets = data?.result?.datasets || [];
+
+        const optAll = document.createElement('option');
+        optAll.value = '';
+        optAll.textContent = 'All datasets';
+        els.dataset.appendChild(optAll);
+
+        for (const ds of datasets) {
+          const opt = document.createElement('option');
+          opt.value = ds.name || '';
+          opt.textContent = ds.name || '(unnamed)';
+          els.dataset.appendChild(opt);
+        }
+
+        if (!datasets.length) {
+          els.datasetsHint.textContent = 'No datasets found yet. A default index should auto-build on first search.';
+        } else {
+          els.datasetsHint.textContent = `Found ${datasets.length} dataset(s).`;
+        }
+      } catch (e) {
+        els.datasetsHint.textContent = `Failed to load datasets: ${e.message || e}`;
+      }
+    }
+
+    async function runSearch() {
+      const q = (els.query.value || '').trim();
+      if (!q) {
+        setStatus('Enter a search query.');
+        return;
+      }
+
+      const dataset = (els.dataset.value || '').trim();
+
+      setStatus('Searching…');
+      els.searchBtn.disabled = true;
+      try {
+        const data = await apiPost('/api/knowledge/search', {
+          query: q,
+          dataset,
+          num_results: 5,
+        });
+        const result = data?.result || {};
+        setStatus(result.text || 'Done.');
+        renderResults(result.results || []);
+      } catch (e) {
+        setStatus(`Search failed: ${e.message || e}`);
+        renderResults([]);
+      } finally {
+        els.searchBtn.disabled = false;
+      }
+    }
+
+    els.searchBtn.addEventListener('click', runSearch);
+    els.query.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') runSearch();
+    });
+
+    loadDatasets();
+  </script>
+</body>
+</html>

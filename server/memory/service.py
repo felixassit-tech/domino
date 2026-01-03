@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Optional
+from contextvars import ContextVar, Token
 
 import structlog
 
@@ -13,6 +14,24 @@ from .models import MemorySearchResult
 logger = structlog.get_logger()
 
 _store: Optional[MemoryStore] = None
+
+# Context variable for tracking current username across async calls
+_current_username: ContextVar[str] = ContextVar("current_username", default="default")
+
+
+def set_current_username(username: str) -> Token[str]:
+    """Set the current username in context. Returns a token for resetting."""
+    return _current_username.set(username)
+
+
+def reset_current_username(token: Token[str]) -> None:
+    """Reset username context to previous value using the token."""
+    _current_username.reset(token)
+
+
+def get_current_username() -> str:
+    """Get the current username from context."""
+    return _current_username.get()
 
 
 def get_memory_store() -> MemoryStore:
